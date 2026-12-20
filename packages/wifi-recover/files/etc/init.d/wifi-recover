@@ -1,0 +1,34 @@
+#!/bin/sh /etc/rc.common
+
+# wifi-recover: netifd's wireless handler registration (handler_load ->
+# mac80211.sh dump) can silently fail during early boot, leaving the
+# network.wireless device list empty (radio never setup, no AP).
+# This script detects the condition and restarts netifd once, which
+# rebuilds the wireless device list successfully.
+
+START=99
+EXTRA_COMMANDS="check"
+EXTRA_HELP="	check	Run the wireless presence check now"
+
+check() {
+	local i status
+	for i in 1 2 3; do
+		status="$(ubus -S call network.wireless status 2>/dev/null)"
+		if [ -n "$status" ] && echo "$status" | grep -q '"up"'; then
+			logger -t wifi-recover "wireless device present, ok"
+			return 0
+		fi
+		logger -t wifi-recover "wireless device missing (try $i/3), restarting netifd"
+		/etc/init.d/network restart
+		sleep 25
+	done
+	logger -t wifi-recover "wireless still missing after 3 retries"
+}
+
+start() {
+	( sleep 45; check ) &
+}
+
+stop() {
+	:
+}

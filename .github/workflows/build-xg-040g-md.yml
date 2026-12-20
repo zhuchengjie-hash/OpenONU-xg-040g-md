@@ -212,6 +212,10 @@ jobs:
           # Scheduled reboot LuCI app (vendored package, Chinese UI embedded)
           assert '^CONFIG_PACKAGE_luci-app-autoreboot=y$'
           assert '^CONFIG_PACKAGE_luci-compat=y$'
+          # Wireless userland: wpad binary + boot-time netifd wireless recovery
+          assert '^CONFIG_PACKAGE_wpad-basic-mbedtls=y$'
+          assert '^CONFIG_PACKAGE_hostapd-common=y$'
+          assert '^CONFIG_PACKAGE_wifi-recover=y$'
 
           echo "=== Verified device profile ==="
           grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
