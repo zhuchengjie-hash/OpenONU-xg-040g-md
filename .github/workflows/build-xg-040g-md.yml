@@ -191,15 +191,15 @@ jobs:
           grep -q '^CONFIG_PACKAGE_luci-app-maofan=y$' .config
           grep -q '^CONFIG_PACKAGE_maofan-stun=y$' .config
 
-  # USB WiFi dongle drivers (kernel mainline rtw88 / mt76)
-  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$' .config
-  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$' .config
-  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$' .config
-  grep -q '^CONFIG_PACKAGE_kmod-mt7921u=y$' .config
-  grep -q '^CONFIG_PACKAGE_kmod-mt76x2u=y$' .config
-  # Scheduled reboot LuCI app
-  grep -q '^CONFIG_PACKAGE_luci-app-autoreboot=y$' .config
-  grep -q '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$' .config
+          # USB WiFi dongle drivers (kernel mainline rtw88 / mt76)
+          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-mt7921u=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-mt76x2u=y$' .config
+          # Scheduled reboot LuCI app
+          grep -q '^CONFIG_PACKAGE_luci-app-autoreboot=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$' .config
 
           echo "=== Verified device profile ==="
           grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
@@ -276,33 +276,33 @@ jobs:
           TAG="v$(date -u +%Y%m%d)-r${{ github.run_number }}"
           TITLE="OpenONU ${DEVICE:-nokia_xg-040g-md-ubi} (Linux 7.4 UBI .itb) - $(date -u +%Y-%m-%d)"
           cat << 'NOTES' > release_notes.md
-### OpenONU Firmware for Nokia XG-040G-MD (UBI)
+          ### OpenONU Firmware for Nokia XG-040G-MD (UBI)
 
-- **Device**: `nokia_xg-040g-md-ubi` (Airoha AN7581, EN8811H 2.5G, XGS-PON)
-- **Kernel**: Linux 7.4 (`CONFIG_TESTING_KERNEL=y`)
-- **Format**: UBI FIT `.itb` (`sysupgrade` + `initramfs-recovery`)
-- **Extra packages**:
-  - `luci-app-harbor-file` — 文件管理 (destan19)
-  - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
-  - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 release ipk)
-  - `luci-app-autoreboot` — 定时重启 (官方 luci feed, 含中文)
-- **USB WiFi dongle drivers (kernel mainline)**:
-  - 8811CU/8821CU → `kmod-rtw88-8821cu`
-  - RTL8812AU → `kmod-rtw88-8812au`
-  - RTL8814AU → `kmod-rtw88-8814au`
-  - MT7921AU → `kmod-mt7921u`
-  - MT7612U → `kmod-mt76x2u`
+          - **Device**: `nokia_xg-040g-md-ubi` (Airoha AN7581, EN8811H 2.5G, XGS-PON)
+          - **Kernel**: Linux 7.4 (`CONFIG_TESTING_KERNEL=y`)
+          - **Format**: UBI FIT `.itb` (`sysupgrade` + `initramfs-recovery`)
+          - **Extra packages**:
+          - `luci-app-harbor-file` — 文件管理 (destan19)
+          - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
+          - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 release ipk)
+          - `luci-app-autoreboot` — 定时重启 (官方 luci feed, 含中文)
+          - **USB WiFi dongle drivers (kernel mainline)**:
+          - 8811CU/8821CU → `kmod-rtw88-8821cu`
+          - RTL8812AU → `kmod-rtw88-8812au`
+          - RTL8814AU → `kmod-rtw88-8814au`
+          - MT7921AU → `kmod-mt7921u`
+          - MT7612U → `kmod-mt76x2u`
 
-#### 刷机须知
+          #### 刷机须知
 
-1. 刷机前务必备份原厂分区、Wi-Fi/PON 校准数据
-2. 校验 `SHA256SUMS.txt` 后再刷入
-3. 升级安装: LuCI -> 系统 -> 备份/升级 上传 `*-squashfs-sysupgrade.itb`
-4. 救砖恢复: 使用 `*-initramfs-recovery.itb`
+          1. 刷机前务必备份原厂分区、Wi-Fi/PON 校准数据
+          2. 校验 `SHA256SUMS.txt` 后再刷入
+          3. 升级安装: LuCI -> 系统 -> 备份/升级 上传 `*-squashfs-sysupgrade.itb`
+          4. 救砖恢复: 使用 `*-initramfs-recovery.itb`
 
-> 本固件由 [OpenONU/OpenONU](https://github.com/OpenONU/OpenONU) 上游源码云编译，
-> 仅用于学习研究，请遵守当地法律法规。
-NOTES
+          > 本固件由 [OpenONU/OpenONU](https://github.com/OpenONU/OpenONU) 上游源码云编译，
+          > 仅用于学习研究，请遵守当地法律法规。
+          NOTES
           # Strip the YAML heredoc indentation
           sed -i 's/^          //' release_notes.md
           gh release create "$TAG" release_assets/* \
