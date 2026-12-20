@@ -186,7 +186,7 @@ jobs:
               echo "--- .config device/target lines ---"
               grep -E "^CONFIG_TARGET|^CONFIG_TESTING" .config || echo "(none)"
               echo "--- .config usb-wifi / autoreboot lines ---"
-              grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-i18n-autoreboot)" .config || echo "(none)"
+              grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-compat)" .config || echo "(none)"
               echo "--- .config custom package lines ---"
               grep -E "^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-theme-maofan|maofan-|luci-lib-daeuniverse)" .config || echo "(none)"
               exit 1
@@ -209,9 +209,9 @@ jobs:
           assert '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$'
           assert '^CONFIG_PACKAGE_kmod-mt7921u=y$'
           assert '^CONFIG_PACKAGE_kmod-mt76x2u=y$'
-          # Scheduled reboot LuCI app
+          # Scheduled reboot LuCI app (vendored package, Chinese UI embedded)
           assert '^CONFIG_PACKAGE_luci-app-autoreboot=y$'
-          assert '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$'
+          assert '^CONFIG_PACKAGE_luci-compat=y$'
 
           echo "=== Verified device profile ==="
           grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
@@ -297,7 +297,7 @@ jobs:
           - `luci-app-harbor-file` — 文件管理 (destan19)
           - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
           - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 release ipk)
-          - `luci-app-autoreboot` — 定时重启 (官方 luci feed, 含中文)
+          - `luci-app-autoreboot` — 定时重启 (vendored package, Chinese UI embedded)
           - **USB WiFi dongle drivers (kernel mainline)**:
           - 8811CU/8821CU → `kmod-rtw88-8821cu`
           - RTL8812AU → `kmod-rtw88-8812au`

@@ -18,7 +18,7 @@
 | `honk` + `luci-app-honk` | eBPF 透明代理（daeuniverse 官方预编译二进制） |
 | `nikki-concord` | Concord 内核 + Zashboard 面板（release ipk，overlay 合入） |
 | `luci-theme-maofan` 四件套 | MaoFan 主题 + 首页看板 + STUN 探测，默认主题 |
-| `luci-app-autoreboot` | 定时重启（官方 luci feed）+ 中文 |
+| `luci-app-autoreboot` | 定时重启（自带包，源自 f8q8，Lua CBI，界面内嵌中文，默认每天 05:00）+ `luci-compat` 运行时 |
 | LAN 默认地址 192.168.2.1 | uci-defaults（保留用户自定义） |
 | 中国时区 + NTP | uci-defaults |
 
