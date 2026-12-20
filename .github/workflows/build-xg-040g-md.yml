@@ -178,28 +178,40 @@ jobs:
           sed -i -E 's/^(CONFIG_PACKAGE_(uboot-airoha|arm-trusted-firmware|trusted-firmware-a)[^=]*)=.*/# \1 is not set/' .config
           make defconfig
 
-          # Hard assertions before spending build time
-          grep -q '^CONFIG_TESTING_KERNEL=y$' .config
-          grep -q '^CONFIG_TARGET_MULTI_PROFILE=y$' .config
-          grep -q '^CONFIG_TARGET_PER_DEVICE_ROOTFS=y$' .config
-          grep -q "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y$" .config
-          grep -q '^CONFIG_PACKAGE_luci-app-harbor-file=y$' .config
-          grep -q '^CONFIG_PACKAGE_honk=y$' .config
-          grep -q '^CONFIG_PACKAGE_luci-app-honk=y$' .config
-          grep -q '^CONFIG_PACKAGE_luci-theme-maofan=y$' .config
-          grep -q '^CONFIG_PACKAGE_maofan-data=y$' .config
-          grep -q '^CONFIG_PACKAGE_luci-app-maofan=y$' .config
-          grep -q '^CONFIG_PACKAGE_maofan-stun=y$' .config
-
+          # Hard assertions before spending build time (each failure prints
+          # which symbol is missing plus a .config dump for fast diagnosis)
+          assert() {
+            grep -qE "$1" .config || {
+              echo "::error::ASSERT FAILED: $1"
+              echo "--- .config device/target lines ---"
+              grep -E "^CONFIG_TARGET|^CONFIG_TESTING" .config || echo "(none)"
+              echo "--- .config usb-wifi / autoreboot lines ---"
+              grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-i18n-autoreboot)" .config || echo "(none)"
+              echo "--- .config custom package lines ---"
+              grep -E "^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-theme-maofan|maofan-|luci-lib-daeuniverse)" .config || echo "(none)"
+              exit 1
+            }
+          }
+          assert '^CONFIG_TESTING_KERNEL=y$'
+          assert '^CONFIG_TARGET_MULTI_PROFILE=y$'
+          assert '^CONFIG_TARGET_PER_DEVICE_ROOTFS=y$'
+          assert "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y$"
+          assert '^CONFIG_PACKAGE_luci-app-harbor-file=y$'
+          assert '^CONFIG_PACKAGE_honk=y$'
+          assert '^CONFIG_PACKAGE_luci-app-honk=y$'
+          assert '^CONFIG_PACKAGE_luci-theme-maofan=y$'
+          assert '^CONFIG_PACKAGE_maofan-data=y$'
+          assert '^CONFIG_PACKAGE_luci-app-maofan=y$'
+          assert '^CONFIG_PACKAGE_maofan-stun=y$'
           # USB WiFi dongle drivers (kernel mainline rtw88 / mt76)
-          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-mt7921u=y$' .config
-          grep -q '^CONFIG_PACKAGE_kmod-mt76x2u=y$' .config
+          assert '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$'
+          assert '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$'
+          assert '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$'
+          assert '^CONFIG_PACKAGE_kmod-mt7921u=y$'
+          assert '^CONFIG_PACKAGE_kmod-mt76x2u=y$'
           # Scheduled reboot LuCI app
-          grep -q '^CONFIG_PACKAGE_luci-app-autoreboot=y$' .config
-          grep -q '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$' .config
+          assert '^CONFIG_PACKAGE_luci-app-autoreboot=y$'
+          assert '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$'
 
           echo "=== Verified device profile ==="
           grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
