@@ -1,0 +1,312 @@
+name: Build nokia_xg-040g-md-ubi OpenONU Firmware
+
+# 云编译 Nokia XG-040G-MD (UBI) OpenONU 固件
+# 基于上游 OpenONU/OpenONU 的官方构建流程，附加三个自定义插件：
+#   - luci-app-harbor-file  (文件管理,  destan19)
+#   - honk + luci-app-honk  (eBPF 代理, daeuniverse, 官方预编译二进制)
+#   - nikki-concord         (Concord 内核 + Zashboard, user-7392, release ipk)
+#
+# 触发: Actions 页面 -> Run workflow
+# 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
+
+on:
+  workflow_dispatch:
+    inputs:
+      openonu_ref:
+        description: "OpenONU upstream branch/tag/commit to build"
+        required: false
+        default: "main"
+      include_recovery:
+        description: "Also build initramfs recovery image"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: build-xg-040g-md-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEVICE: nokia_xg-040g-md-ubi
+  SUBTARGET: an7581
+
+jobs:
+  build:
+    name: Build nokia_xg-040g-md-ubi (Linux 7.4 UBI .itb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Free disk space on runner
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Checkout this repository (custom packages & scripts)
+        uses: actions/checkout@v6
+
+      - name: Clone upstream OpenONU
+        run: |
+          git clone --depth 1 \
+            "https://github.com/OpenONU/OpenONU.git" \
+            -b "${{ inputs.openonu_ref || 'main' }}" openonu
+          cd openonu
+          git rev-parse --short HEAD
+          du -sh .
+
+      - name: Apply local DTS patches
+        run: |
+          # Board-level DTS fixes upstream OpenONU does not carry yet
+          # (panel LAN LEDs routed via the switch PHY LED1 pins).
+          if compgen -G "patches/*.patch" > /dev/null; then
+            cd openonu
+            git apply --verbose ../patches/*.patch
+          else
+            echo "no patches to apply"
+          fi
+
+      - name: Install build dependencies (OpenWrt + Clang/LLVM + BTF)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang llvm lld dwarves flex bison g++ gawk gettext git \
+            libncurses-dev libssl-dev libelf-dev libdw-dev libzstd-dev zlib1g-dev \
+            python3-dev python3-setuptools python3-pyelftools swig rsync unzip \
+            wget curl file time xsltproc zstd xz-utils cmake ninja-build pkg-config \
+            cpio bc kmod libgnutls28-dev uuid-dev
+          clang --version
+          pahole --version || true
+
+      - name: Copy custom packages into the OpenONU tree
+        run: |
+          cp -a packages/* openonu/package/
+          ls openonu/package/
+
+      - name: Merge nikki-concord release payload into files/ overlay
+        run: |
+          chmod +x nikki/install-nikki.sh
+          ./nikki/install-nikki.sh openonu
+
+      - name: Apply local overlay (timezone, NTP, first-boot defaults)
+        run: |
+          # Repository-level files/ overlay (uci-defaults etc.), merged after
+          # the nikki payload so both end up in the image.
+          cp -a overlay/. openonu/files/
+          find openonu/files/etc/uci-defaults -type f | while read -r f; do chmod 755 "$f"; done
+          ls -la openonu/files/etc/uci-defaults/
+
+      - name: Normalize kernel version string (7.4-rc6 -> 7.4.0)
+        working-directory: openonu
+        run: |
+          # OpenONU builds a two-component uname ("7.4-rc6": KERNELRELEASE is
+          # force-set from LINUX_VERSION = KERNEL_PATCHVER + "-rc6"). Tools
+          # like honk-core/aya parse uname as X.Y.Z and die with "cannot
+          # determine kernel version". Normalize to a standard "7.4.0":
+          # KERNELRELEASE, vermagic, /lib/modules dir and kmod dep versions
+          # all derive from LINUX_VERSION, so one line fixes them all.
+          sed -i 's|^LINUX_VERSION-7.4 = -rc6$|LINUX_VERSION-7.4 = .0|' \
+            target/linux/generic/kernel-7.4
+          # kernel.org has no linux-7.4.0 release yet (7.4 is still at rc6):
+          # pre-seed dl/ with the rc6 source re-packed under the expected
+          # name and top-level directory, then pin its hash.
+          mkdir -p dl
+          curl -fSL --retry 5 --connect-timeout 30 \
+            -o /tmp/linux-7.4-rc6.tar.gz \
+            "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/snapshot/linux-7.4-rc6.tar.gz"
+          mkdir -p /tmp/krepack
+          tar xzf /tmp/linux-7.4-rc6.tar.gz -C /tmp/krepack
+          mv /tmp/krepack/linux-7.4-rc6 /tmp/krepack/linux-7.4.0
+          tar -C /tmp/krepack -c -I 'xz -T0 -1' -f dl/linux-7.4.0.tar.xz linux-7.4.0
+          NEW_HASH=$(sha256sum dl/linux-7.4.0.tar.xz | cut -d' ' -f1)
+          sed -i "s|^LINUX_KERNEL_HASH-7.4-rc6 = .*|LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH|" \
+            target/linux/generic/kernel-7.4
+          echo "=== kernel-7.4 after normalization ==="
+          cat target/linux/generic/kernel-7.4
+          ls -lh dl/linux-7.4.0.tar.xz
+          grep -q '^LINUX_VERSION-7.4 = .0$' target/linux/generic/kernel-7.4
+          grep -q "^LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH$" target/linux/generic/kernel-7.4
+          rm -rf /tmp/krepack /tmp/linux-7.4-rc6.tar.gz
+
+      - name: Update, patch, and install feeds
+        working-directory: openonu
+        run: |
+          ./scripts/feeds update -a
+          python3 scripts/patch-feeds.py --strict
+          ./scripts/feeds update -i
+          ./scripts/feeds install -a
+          # Prevent rust/host bootstrap panic when CI=true on GitHub Actions
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/download-ci-llvm=true/download-ci-llvm=if-unchanged/g' \
+              feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Configure target (nokia_xg-040g-md-ubi, UBI .itb, skip U-Boot)
+        working-directory: openonu
+        run: |
+          # Strip U-Boot ARTIFACTS in runner workspace only
+          sed -i '/^[[:space:]]*ARTIFACT\//d; /^[[:space:]]*ARTIFACTS[[:space:]]*:=/d' \
+            "target/linux/airoha/image/${SUBTARGET}.mk"
+
+          if [ "${{ inputs.include_recovery }}" != "false" ]; then
+            echo "CONFIG_TARGET_ROOTFS_INITRAMFS=y" >> /tmp/recovery.config
+          fi
+
+          {
+            echo "CONFIG_TARGET_airoha=y"
+            echo "CONFIG_TARGET_airoha_${SUBTARGET}=y"
+            echo "CONFIG_TARGET_MULTI_PROFILE=y"
+            echo "CONFIG_TARGET_PER_DEVICE_ROOTFS=y"
+            cat /tmp/recovery.config 2>/dev/null || true
+            echo "CONFIG_TARGET_ROOTFS_SQUASHFS=y"
+            echo "CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y"
+            echo "CONFIG_TARGET_DEVICE_PACKAGES_airoha_${SUBTARGET}_DEVICE_${DEVICE}=\"\""
+            cat configs/common.config
+            cat configs/kernel-7.4.config
+            cat ../config/xg-040g-md.config
+          } > .config
+          make defconfig
+
+          # Disable uboot-airoha & TFA packages while keeping uboot-envtools intact
+          sed -i -E 's/^(CONFIG_PACKAGE_(uboot-airoha|arm-trusted-firmware|trusted-firmware-a)[^=]*)=.*/# \1 is not set/' .config
+          make defconfig
+
+          # Hard assertions before spending build time
+          grep -q '^CONFIG_TESTING_KERNEL=y$' .config
+          grep -q '^CONFIG_TARGET_MULTI_PROFILE=y$' .config
+          grep -q '^CONFIG_TARGET_PER_DEVICE_ROOTFS=y$' .config
+          grep -q "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y$" .config
+          grep -q '^CONFIG_PACKAGE_luci-app-harbor-file=y$' .config
+          grep -q '^CONFIG_PACKAGE_honk=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-honk=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-theme-maofan=y$' .config
+          grep -q '^CONFIG_PACKAGE_maofan-data=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-maofan=y$' .config
+          grep -q '^CONFIG_PACKAGE_maofan-stun=y$' .config
+
+  # USB WiFi dongle drivers (kernel mainline rtw88 / mt76)
+  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$' .config
+  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$' .config
+  grep -q '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$' .config
+  grep -q '^CONFIG_PACKAGE_kmod-mt7921u=y$' .config
+  grep -q '^CONFIG_PACKAGE_kmod-mt76x2u=y$' .config
+  # Scheduled reboot LuCI app
+  grep -q '^CONFIG_PACKAGE_luci-app-autoreboot=y$' .config
+  grep -q '^CONFIG_PACKAGE_luci-i18n-autoreboot-zh-cn=y$' .config
+
+          echo "=== Verified device profile ==="
+          grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
+          echo "=== Verified custom packages ==="
+          grep -E '^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-lib-daeuniverse|vmlinux-btf-builtin|kmod-tun|v2ray-geoip|v2ray-geosite|luci-compat)=' .config || true
+          echo "=== Key options ==="
+          grep -E '^(CONFIG_TESTING_KERNEL|CONFIG_BPF_TOOLCHAIN|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_dae=|CONFIG_PACKAGE_samba4-server=|CONFIG_PACKAGE_tailscale=)' .config || true
+
+      - name: Download source packages
+        working-directory: openonu
+        run: |
+          make download -j8 || make download -j1 V=s
+          find dl -size -1024c -exec ls -l {} \;
+
+      - name: Compile firmware (Linux 7.4)
+        working-directory: openonu
+        run: |
+          env -u CI -u GITHUB_ACTIONS make -j"$(nproc)" || \
+          env -u CI -u GITHUB_ACTIONS make -j1 V=s
+          df -h
+
+      - name: Collect .itb firmware images
+        working-directory: openonu
+        run: |
+          mkdir -p ../release_out
+          find "bin/targets/airoha/${SUBTARGET}" -maxdepth 1 -type f -name '*.itb' \
+            | while read -r f; do cp -v "$f" ../release_out/; done
+          ls -lh ../release_out/
+          test -n "$(ls -A ../release_out/*.itb 2>/dev/null)"
+          # Make sure the requested sysupgrade image is present
+          ls ../release_out/ | grep "${DEVICE}.*squashfs-sysupgrade.itb" \
+            || { echo "ERROR: ${DEVICE} squashfs-sysupgrade.itb not found"; exit 1; }
+
+      - name: Save .config as build artifact
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: build-config
+          path: openonu/.config
+          retention-days: 7
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: firmware-${{ env.DEVICE }}
+          path: release_out/*.itb
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download built firmware
+        uses: actions/download-artifact@v6
+        with:
+          pattern: firmware-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release_assets
+        run: |
+          sha256sum *.itb > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(date -u +%Y%m%d)-r${{ github.run_number }}"
+          TITLE="OpenONU ${DEVICE:-nokia_xg-040g-md-ubi} (Linux 7.4 UBI .itb) - $(date -u +%Y-%m-%d)"
+          cat << 'NOTES' > release_notes.md
+### OpenONU Firmware for Nokia XG-040G-MD (UBI)
+
+- **Device**: `nokia_xg-040g-md-ubi` (Airoha AN7581, EN8811H 2.5G, XGS-PON)
+- **Kernel**: Linux 7.4 (`CONFIG_TESTING_KERNEL=y`)
+- **Format**: UBI FIT `.itb` (`sysupgrade` + `initramfs-recovery`)
+- **Extra packages**:
+  - `luci-app-harbor-file` — 文件管理 (destan19)
+  - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
+  - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 release ipk)
+  - `luci-app-autoreboot` — 定时重启 (官方 luci feed, 含中文)
+- **USB WiFi dongle drivers (kernel mainline)**:
+  - 8811CU/8821CU → `kmod-rtw88-8821cu`
+  - RTL8812AU → `kmod-rtw88-8812au`
+  - RTL8814AU → `kmod-rtw88-8814au`
+  - MT7921AU → `kmod-mt7921u`
+  - MT7612U → `kmod-mt76x2u`
+
+#### 刷机须知
+
+1. 刷机前务必备份原厂分区、Wi-Fi/PON 校准数据
+2. 校验 `SHA256SUMS.txt` 后再刷入
+3. 升级安装: LuCI -> 系统 -> 备份/升级 上传 `*-squashfs-sysupgrade.itb`
+4. 救砖恢复: 使用 `*-initramfs-recovery.itb`
+
+> 本固件由 [OpenONU/OpenONU](https://github.com/OpenONU/OpenONU) 上游源码云编译，
+> 仅用于学习研究，请遵守当地法律法规。
+NOTES
+          # Strip the YAML heredoc indentation
+          sed -i 's/^          //' release_notes.md
+          gh release create "$TAG" release_assets/* \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "$TITLE" \
+            --notes-file release_notes.md

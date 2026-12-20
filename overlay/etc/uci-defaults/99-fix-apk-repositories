@@ -1,0 +1,14 @@
+#!/bin/sh
+# OpenONU snapshot ships several dead apk repositories that 404 on
+# downloads.openwrt.org (rtl9617c, rtl9617c_toys, the aarch64 "packages"
+# feed and "video"). They slow every `apk update` down (LuCI-driven package
+# installs and the daeuniverse update checker both hang until timeout).
+# Comment them out. Handles both the legacy single-file layout and the
+# newer repositories.d directory layout.
+# Runs on first boot and after every sysupgrade.
+sed -i '/rtl9617c/s/^/# /' /etc/apk/repositories 2>/dev/null || true
+for f in /etc/apk/repositories.d/*.list; do
+	[ -f "$f" ] || continue
+	sed -i '/rtl9617c/s|^|# |; /aarch64_cortex-a53\/packages\//s|^|# |; /\/video\//s|^|# |' "$f"
+done
+exit 0

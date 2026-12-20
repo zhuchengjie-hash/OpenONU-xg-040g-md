@@ -1,0 +1,24 @@
+#!/bin/sh
+# Default the LAN management IP to 192.168.2.1.
+#
+# Upstream config_generate (package/base-files/files/bin/config_generate)
+# generates "lan) ipad=192.168.1.1" as the stock LAN address. On this 5G
+# relay setup the upstream router owns 192.168.1.0/24 (STA/wwan gets a
+# 192.168.1.x lease), so a fresh flash would put br-lan on the same subnet
+# as the relayed WAN and break both routing and first-boot access.
+#
+# Conservative by design: only rewrite when the current value is exactly
+# the stock default. A user who picked their own address (or has multiple
+# addresses where "uci get" fails) is left untouched on kept-settings
+# sysupgrade. The value is written in the same list/CIDR style that
+# config_generate itself uses (add_list ipaddr='IP/24').
+
+cur="$(uci -q get network.lan.ipaddr 2>/dev/null)"
+case "$cur" in
+    "192.168.1.1"|"192.168.1.1/24")
+        uci -q delete network.lan.ipaddr
+        uci add_list network.lan.ipaddr='192.168.2.1/24'
+        uci commit network
+        ;;
+esac
+exit 0

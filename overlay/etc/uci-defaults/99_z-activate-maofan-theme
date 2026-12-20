@@ -1,0 +1,30 @@
+#!/bin/sh
+# Activate the MaoFan theme out of the box.
+#
+# Two stock scripts fight over luci.main.mediaurlbase during first boot:
+#   30-luci-theme-maofan      (maofan pkg)  registers the theme only
+#                                           ("Activation is explicit")
+#   99_luci-theme-openonu     (upstream)    UNCONDITIONALLY sets
+#                                           mediaurlbase=/luci-static/openonu
+# This firmware's stock theme is OpenONU, NOT bootstrap, and the upstream
+# registration wins every ordering contest against this script unless this
+# file sorts AFTER 99_luci-theme-openonu. Hence the name: ASCII '_' (0x5F)
+# sorts before letters, so "99_z-" is the last 99 script to run.
+#
+# Conservative by design: only switch when the resulting theme is unset or
+# a stock default (bootstrap / openonu). On a kept-settings sysupgrade the
+# upstream script re-stamps openonu first regardless of the user's choice;
+# we then normalise that stamp back to MaoFan, so every flash path lands on
+# MaoFan. Preserving a non-MaoFan custom choice is impossible while
+# 99_luci-theme-openonu unconditionally overwrites mediaurlbase.
+#
+# Order: 30-luci-theme-maofan < 99_luci-theme-openonu < 99_z-activate-maofan-theme
+
+cur="$(uci -q get luci.main.mediaurlbase)"
+case "$cur" in
+    ""|"/luci-static/bootstrap"|"/luci-static/openonu")
+        uci set luci.main.mediaurlbase='/luci-static/maofan'
+        uci commit luci
+        ;;
+esac
+exit 0

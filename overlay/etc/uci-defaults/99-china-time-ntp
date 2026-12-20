@@ -1,0 +1,22 @@
+#!/bin/sh
+# Default timezone and NTP servers for China deployments.
+# Runs on first boot and after sysupgrade (uci-defaults semantics).
+# zonename is informational (LuCI display); timezone is the POSIX TZ string.
+
+uci -q batch <<'EOF'
+set system.@system[0].zonename='Asia/Shanghai'
+set system.@system[0].timezone='CST-8'
+delete system.ntp.server
+add_list system.ntp.server='ntp.ntsc.ac.cn'
+add_list system.ntp.server='ntp1.aliyun.com'
+add_list system.ntp.server='cn.pool.ntp.org'
+add_list system.ntp.server='time.cloudflare.com'
+set system.ntp.enabled='1'
+set system.ntp.enable_server='0'
+commit system
+EOF
+
+# Re-sync immediately with the new servers (busybox ntpd reads /etc/config/system)
+/etc/init.d/sysntpd restart 2>/dev/null || true
+
+exit 0
