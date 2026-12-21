@@ -94,6 +94,10 @@ jobs:
         run: |
           chmod +x nikki/install-nikki.sh
           ./nikki/install-nikki.sh openonu
+          # Hard check: the Zashboard entry page must carry the backend
+          # autofill snippet (fixed API secret sync, user request 2026-12-21).
+          grep -q "nikkic-backend-autofill" openonu/files/usr/share/nikkic/dashboard/index.html || {
+            echo "ERROR: zashboard backend autofill missing from bundled index.html"; exit 1; }
 
       - name: Apply local overlay (timezone, NTP, first-boot defaults)
         run: |
@@ -102,6 +106,11 @@ jobs:
           cp -a overlay/. openonu/files/
           find openonu/files/etc/uci-defaults -type f | while read -r f; do chmod 755 "$f"; done
           ls -la openonu/files/etc/uci-defaults/
+          # Hard check: the fixed nikkic API secret uci-default must ship.
+          test -f openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
+            echo "ERROR: 99_z-nikkic-admin-secret uci-default missing"; exit 1; }
+          grep -q "nikkic.mixin.api_secret" openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
+            echo "ERROR: 99_z-nikkic-admin-secret does not pin api_secret"; exit 1; }
 
       - name: Normalize kernel version string (7.4-rc6 -> 7.4.0)
         working-directory: openonu

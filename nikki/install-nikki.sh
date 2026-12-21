@@ -113,5 +113,61 @@ if [ "${MMDB_SIZE}" -lt 1000000 ]; then
 fi
 echo ">> Country.mmdb seeded: ${MMDB_SIZE} bytes"
 
+# ---------------------------------------------------------------------------
+# Auto-fill the Zashboard backend with the fixed API secret.
+#
+# The pinned API secret lives in overlay/etc/uci-defaults/99_z-nikkic-admin-secret
+# (it overrides the package's first-boot random secret at runtime). The value
+# below must stay in sync with it.
+#
+# Zashboard natively accepts backend parameters via URL query:
+#   ?hostname=<host>&port=<port>&secret=<secret>
+# The SetupPage pre-fills the form from them (and switches to a matching
+# saved backend automatically), so the user never has to copy the secret
+# by hand. This snippet makes a plain "/ui/" visit behave that way:
+# it appends the query once (guarded by the absence of "secret" in the
+# current query AND of any saved backend in localStorage, so it never
+# loops and never disturbs an already-configured browser).
+NIKKIC_API_SECRET="${NIKKIC_API_SECRET:-admin}"
+DASH_INDEX="${OVERLAY_DIR}/usr/share/nikkic/dashboard/index.html"
+if [ -f "${DASH_INDEX}" ]; then
+    if grep -q "nikkic-backend-autofill" "${DASH_INDEX}"; then
+        echo ">> zashboard backend autofill already present, skipping"
+    else
+        python3 - "${DASH_INDEX}" "${NIKKIC_API_SECRET}" <<'PYEOF'
+import sys
+path, secret = sys.argv[1], sys.argv[2]
+with open(path, 'r', encoding='utf-8') as f:
+    html = f.read()
+snippet = '''    <script id="nikkic-backend-autofill">
+      ;(function () {
+        var SECRET = '%s';
+        try {
+          var q = new URLSearchParams(window.location.search);
+          var hasBackends = false;
+          try {
+            hasBackends = (JSON.parse(localStorage.getItem('setup/api-list') || '[]').length > 0);
+          } catch (e) {}
+          if (!q.has('secret') && !hasBackends) {
+            q.set('hostname', window.location.hostname);
+            q.set('port', window.location.port || (window.location.protocol === 'https:' ? '443' : '80'));
+            q.set('secret', SECRET);
+            window.location.replace(window.location.pathname + window.location.hash + '?' + q.toString());
+          }
+        } catch (e) {}
+      })();
+    </script>''' % secret
+    marker = '</body>'
+    assert marker in html, '</body> not found in %s' % path
+    html = html.replace(marker, snippet + '\n  ' + marker, 1)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(html)
+PYEOF
+        echo ">> zashboard backend autofill injected (secret pinned: ${NIKKIC_API_SECRET})"
+    fi
+else
+    echo "WARNING: ${DASH_INDEX} not found, backend autofill not injected" >&2
+fi
+
 echo ">> nikki-concord ${NIKKI_VERSION} merged into ${OVERLAY_DIR}"
 find "${OVERLAY_DIR}" -maxdepth 2 -type d | sort | sed 's/^/   /'

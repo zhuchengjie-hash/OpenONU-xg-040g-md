@@ -17,6 +17,7 @@
 | `luci-app-harbor-file` | 文件管理（destan19）+ 中文 |
 | `honk` + `luci-app-honk` | eBPF 透明代理（daeuniverse 官方预编译二进制） |
 | `nikki-concord` | Concord 内核 + Zashboard 面板（release ipk，overlay 合入） |
+| Nikki API 密码固定 `admin` | uci-defaults 覆盖首启随机 secret（含保留配置升级）；Zashboard 面板后端自动预填（首次打开 `/ui/` 自动带 `?hostname=&port=&secret=` 参数，点一次"添加"即永久连接） |
 | `luci-theme-maofan` 四件套 | MaoFan 主题 + 首页看板 + STUN 探测，默认主题 |
 | `luci-app-autoreboot` | 定时重启（自带包，源自 f8q8，Lua CBI，界面内嵌中文，默认每天 05:00）+ `luci-compat` 运行时 |
 | LAN 默认地址 192.168.2.1 | uci-defaults（保留用户自定义） |
