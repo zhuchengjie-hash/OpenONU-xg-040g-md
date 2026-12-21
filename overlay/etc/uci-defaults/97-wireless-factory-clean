@@ -1,0 +1,29 @@
+#!/bin/sh
+# Remove stock placeholder wireless config on first boot.
+#
+# XG-040G-MD has no onboard WiFi: base-files config_generate still writes
+# default radio0/radio1 wifi-device sections with default_radioX stub
+# interfaces referencing hardware that does not exist. Those ghosts cause
+# "retry_setup_failed" noise at best and a confusing mixed config at worst
+# (seen in field debugging 2026-12-20/21: a stale radio0 bound to a USB
+# interface no driver claims, while the real dongle sat on radio1 disabled).
+#
+# Real USB dongles are configured by the ieee80211 hotplug path:
+#   10-wifi-detect -> `wifi config` -> ubus network reload
+# which generates wifi-device sections matching the actual phys.
+#
+# Safety: this script acts once (marker file), and only when the stock
+# default_radioX stubs are present. Kept-settings sysupgrades and user
+# wireless config (wifinetX sections) are never touched.
+
+[ -e /etc/.openonu-wireless-init-done ] && exit 0
+
+if uci -q get wireless.default_radio0 >/dev/null 2>&1 || \
+   uci -q get wireless.default_radio1 >/dev/null 2>&1; then
+	rm -f /etc/config/wireless
+	: > /etc/config/wireless
+	logger -t openonu-wireless-init "removed stock placeholder wireless config (ghost radio0/radio1)"
+fi
+
+touch /etc/.openonu-wireless-init-done
+exit 0
