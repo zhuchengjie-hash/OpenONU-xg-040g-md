@@ -90,6 +90,21 @@ jobs:
           cp -a packages/* openonu/package/
           ls openonu/package/
 
+      - name: Patch hostapd (btwt ubus build without 802.11be)
+        run: |
+          # Upstream patch 972 adds broadcast-TWT ubus methods guarded by
+          # CONFIG_IEEE80211AX, but calls hostapd_ubus_link_hapd() which is
+          # only defined under CONFIG_IEEE80211BE. wpad-basic-mbedtls builds
+          # with AX=y / BE= -> implicit-declaration error (run #7 failure).
+          # The extra patch wraps the call in the same BE guard and returns
+          # NULL instead (unreachable without MLO). Verified locally against
+          # the patch-chain output (dry-run + apply, hunk context matches).
+          mkdir -p openonu/package/network/services/hostapd/patches
+          cp -a hostapd-patches/*.patch openonu/package/network/services/hostapd/patches/
+          grep -q "hostapd_ubus_link_hapd" openonu/package/network/services/hostapd/patches/999-*.patch || {
+            echo "ERROR: hostapd btwt build-fix patch missing"; exit 1; }
+          ls openonu/package/network/services/hostapd/patches/ | tail -3
+
       - name: Merge nikki-concord release payload into files/ overlay
         run: |
           chmod +x nikki/install-nikki.sh

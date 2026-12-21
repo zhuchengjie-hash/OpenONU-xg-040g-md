@@ -1,0 +1,19 @@
+--- a/src/ap/ubus.c
++++ b/src/ap/ubus.c
+@@ -3130,11 +3130,16 @@
+ 	if (!link_id)
+ 		return NULL;
+ 
++#ifdef CONFIG_IEEE80211BE
+ 	hapd = hostapd_ubus_link_hapd(obj, blobmsg_get_u32(link_id));
+ 	if (!hapd)
+ 		*status = UBUS_STATUS_NOT_FOUND;
+ 
+ 	return hapd;
++#else
++	/* No MLO without 802.11be: the MLD branch above never runs */
++	return NULL;
++#endif
+ }
+ 
+ static int hostapd_ubus_btwt_status(int ret)

@@ -39,6 +39,10 @@
 - **wifi-recover**（自带包）：新版 netifd（ucode 架构）开机时注册无线 handler（`handler_load` → `mac80211.sh dump`）可能静默失败，导致 `network.wireless` 设备列表为空、无线永远不被拉起。该 S99 init 脚本在开机 +45s 后检测，若无线缺失则自动重启 netifd 重建（最多 3 次）。
 - 手动应急：`/etc/init.d/network restart`（重建无线设备列表）或 `/etc/init.d/wifi-recover check`。
 
+### hostapd 构建补丁
+
+- `hostapd-patches/999-hostapd-fix-btwt-ubus-build-without-80211be.patch`：上游 972 补丁的 btwt ubus 方法在 `CONFIG_IEEE80211AX` 下调用仅存在于 `CONFIG_IEEE80211BE` 的 `hostapd_ubus_link_hapd()`，wpad-basic-mbedtls（AX=y/BE=空）编译即报 implicit declaration（Run #7 失败原因）。该补丁把调用包进 BE 条件，非 MLO 分支返回 NULL（不可达路径）。CI 编译前注入 `package/network/services/hostapd/patches/`。
+
 ## 使用
 
 1. Actions 页面 → `Build nokia_xg-040g-md-ubi OpenONU Firmware` → Run workflow
