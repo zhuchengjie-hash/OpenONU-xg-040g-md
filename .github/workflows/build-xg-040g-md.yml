@@ -113,6 +113,8 @@ jobs:
           # autofill snippet (fixed API secret sync, user request 2026-12-21).
           grep -q "nikkic-backend-autofill" openonu/files/usr/share/nikkic/dashboard/index.html || {
             echo "ERROR: zashboard backend autofill missing from bundled index.html"; exit 1; }
+          grep -q "Array.isArray" openonu/files/usr/share/nikkic/dashboard/index.html || {
+            echo "ERROR: zashboard autofill lacks stored-backend password sync (v2)"; exit 1; }
 
       - name: Apply local overlay (timezone, NTP, first-boot defaults)
         run: |
@@ -126,6 +128,13 @@ jobs:
             echo "ERROR: 99_z-nikkic-admin-secret uci-default missing"; exit 1; }
           grep -q "nikkic.mixin.api_secret" openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
             echo "ERROR: 99_z-nikkic-admin-secret does not pin api_secret"; exit 1; }
+          # Hard check: dashboard pinning (drop download source + restore the
+          # injected bundled index.html), keeps the autofill from being wiped
+          # by concord's per-boot Zashboard download (r8 real-device evidence).
+          grep -q "delete nikkic.mixin.ui_url" openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
+            echo "ERROR: 99_z does not drop mixin.ui_url (dashboard would be overwritten at boot)"; exit 1; }
+          grep -q "/rom/usr/share/nikkic/dashboard/index.html" openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
+            echo "ERROR: 99_z lacks the bundled-dashboard restore fallback"; exit 1; }
 
       - name: Normalize kernel version string (7.4-rc6 -> 7.4.0)
         working-directory: openonu

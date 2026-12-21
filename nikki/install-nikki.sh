@@ -124,10 +124,16 @@ echo ">> Country.mmdb seeded: ${MMDB_SIZE} bytes"
 #   ?hostname=<host>&port=<port>&secret=<secret>
 # The SetupPage pre-fills the form from them (and switches to a matching
 # saved backend automatically), so the user never has to copy the secret
-# by hand. This snippet makes a plain "/ui/" visit behave that way:
-# it appends the query once (guarded by the absence of "secret" in the
-# current query AND of any saved backend in localStorage, so it never
-# loops and never disturbs an already-configured browser).
+# by hand. This snippet makes a plain "/ui/" visit behave that way.
+#
+# Two situations are covered:
+# 1. No saved backend yet -> append the query once (guarded by the absence
+#    of "secret" in the current query, so it never loops).
+# 2. A saved backend whose password is NOT the pinned secret (e.g. left
+#    over from an older firmware with a random first-boot secret) ->
+#    rewrite the stored password in localStorage and reload once. The
+#    reload is only triggered when a change was actually made, so it is
+#    naturally idempotent and never loops.
 NIKKIC_API_SECRET="${NIKKIC_API_SECRET:-admin}"
 DASH_INDEX="${OVERLAY_DIR}/usr/share/nikkic/dashboard/index.html"
 if [ -f "${DASH_INDEX}" ]; then
@@ -142,17 +148,34 @@ with open(path, 'r', encoding='utf-8') as f:
 snippet = '''    <script id="nikkic-backend-autofill">
       ;(function () {
         var SECRET = '%s';
+        var KEY = 'setup/api-list';
         try {
-          var q = new URLSearchParams(window.location.search);
-          var hasBackends = false;
+          var list = null;
           try {
-            hasBackends = (JSON.parse(localStorage.getItem('setup/api-list') || '[]').length > 0);
+            list = JSON.parse(localStorage.getItem(KEY) || 'null');
           } catch (e) {}
-          if (!q.has('secret') && !hasBackends) {
-            q.set('hostname', window.location.hostname);
-            q.set('port', window.location.port || (window.location.protocol === 'https:' ? '443' : '80'));
-            q.set('secret', SECRET);
-            window.location.replace(window.location.pathname + window.location.hash + '?' + q.toString());
+          if (Array.isArray(list) && list.length) {
+            var changed = false;
+            for (var i = 0; i < list.length; i++) {
+              var b = list[i];
+              if (b && b.password !== SECRET) {
+                b.password = SECRET;
+                changed = true;
+              }
+            }
+            if (changed) {
+              localStorage.setItem(KEY, JSON.stringify(list));
+              window.location.reload();
+              return;
+            }
+          } else {
+            var q = new URLSearchParams(window.location.search);
+            if (!q.has('secret')) {
+              q.set('hostname', window.location.hostname);
+              q.set('port', window.location.port || (window.location.protocol === 'https:' ? '443' : '80'));
+              q.set('secret', SECRET);
+              window.location.replace(window.location.pathname + window.location.hash + '?' + q.toString());
+            }
           }
         } catch (e) {}
       })();
