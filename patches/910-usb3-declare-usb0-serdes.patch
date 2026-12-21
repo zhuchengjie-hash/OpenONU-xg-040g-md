@@ -1,0 +1,24 @@
+diff --git a/target/linux/airoha/dts/an7581-nokia_xg-040g-md-common.dtsi b/target/linux/airoha/dts/an7581-nokia_xg-040g-md-common.dtsi
+index fcd6d62..a0e6c8d 100644
+--- a/target/linux/airoha/dts/an7581-nokia_xg-040g-md-common.dtsi
++++ b/target/linux/airoha/dts/an7581-nokia_xg-040g-md-common.dtsi
+@@ -297,6 +297,19 @@
+ 	};
+ };
+ 
++/*
++ * USB0 feeds the physical USB 3.0 port. Without airoha,serdes-port the
++ * AN7581 USB PHY driver only registers a USB2 instance, which makes the
++ * USB3 request from the default usb0 phys list fail with
++ * "failed to find appropriate phy" and takes down the whole controller
++ * (xhci-mtk probe error -22, dead port). Declare the shared SerDes lane
++ * so the U3 instance is registered and SuperSpeed works.
++ */
++&usb0_phy {
++	airoha,scu = <&scuclk>;
++	airoha,serdes-port = <AIROHA_SCU_SERDES_USB1>;
++};
++
+ &usb1 {
+ 	status = "okay";
+ 
