@@ -157,11 +157,11 @@ snippet = '''    <script id="nikkic-backend-autofill">
         } catch (e) {}
       })();
     </script>''' % secret
-    marker = '</body>'
-    assert marker in html, '</body> not found in %s' % path
-    html = html.replace(marker, snippet + '\n  ' + marker, 1)
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write(html)
+marker = '</body>'
+assert marker in html, '</body> not found in %s' % path
+html = html.replace(marker, snippet + '\n  ' + marker, 1)
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(html)
 PYEOF
         echo ">> zashboard backend autofill injected (secret pinned: ${NIKKIC_API_SECRET})"
     fi
