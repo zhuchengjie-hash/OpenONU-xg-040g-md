@@ -1,9 +1,9 @@
 #!/bin/sh
 # 新无线 phy 注册后（晚于 10-wifi-detect 生成配置）：
 # 1) 无 country 的 radio 补 CN（country='00' 会让 hostapd 拒绝启动 AP）
-# 2) USB 接口的 5G radio 若为 HE* 模式则降为 VHT80 —— MT7921AU 等 USB
-#    WiFi6 卡的固件不支持 HE-AP（HE Iftypes 仅 managed），配 HE80 会导致
-#    start_ap 时 MCU 命令超时；VHT80 可正常启动。
+# 2) USB 接口的 5G radio 仅在 AP 角色时把 HE* 降为 VHT80 —— USB WiFi6 卡
+#    （MT7921AU）做 AP 本就不稳（社区共识 + 实测 MCU 命令经 USB 超时），
+#    VHT80 可减少一重变量；STA 角色完全支持 HE，保留 HE80 不降级。
 [ "$ACTION" = "add" ] || exit 0
 
 sleep 3
@@ -23,7 +23,15 @@ for radio in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.]*\)
 		*usb*)
 			[ "$band" = "5g" ] || continue
 			case "$htmode" in
-				HE*) uci set wireless.$radio.htmode='VHT80'; commit=1 ;;
+				HE*)
+					# 仅当该 radio 挂有 AP 角色的 iface 时才降级（STA 保留 HE80）
+					ap=0
+					for iface in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.]*\)=wifi-iface$/\1/p"); do
+						[ "$(uci -q get wireless.$iface.device)" = "$radio" ] || continue
+						[ "$(uci -q get wireless.$iface.mode)" = "ap" ] && { ap=1; break; }
+					done
+					[ "$ap" = "1" ] && { uci set wireless.$radio.htmode='VHT80'; commit=1; }
+					;;
 			esac
 			;;
 	esac
