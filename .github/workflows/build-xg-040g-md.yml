@@ -231,7 +231,9 @@ jobs:
           assert '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$'
           assert '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$'
           assert '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$'
-          assert '^CONFIG_PACKAGE_kmod-mt7921u=y$'
+          # MT7921AU (kmod-mt7921u) dropped in R12: its data plane is broken
+          # on 7.4-rc6 x Airoha xhci-mtk (probe OK, any traffic -> USB reset).
+          # Keep MT7612U as the only mt76 USB driver.
           assert '^CONFIG_PACKAGE_kmod-mt76x2u=y$'
           # Scheduled reboot LuCI app (vendored package, Chinese UI embedded)
           assert '^CONFIG_PACKAGE_luci-app-autoreboot=y$'
@@ -330,8 +332,8 @@ jobs:
           - 8811CU/8821CU → `kmod-rtw88-8821cu`
           - RTL8812AU → `kmod-rtw88-8812au`
           - RTL8814AU → `kmod-rtw88-8814au`
-          - MT7921AU → `kmod-mt7921u`
           - MT7612U → `kmod-mt76x2u`
+          - (MT7921AU 驱动已自 R12 移除：7.4-rc6 × Airoha USB 平台数据面不可用)
 
           #### 刷机须知
 

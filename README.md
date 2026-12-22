@@ -30,8 +30,9 @@
 | 8811CU / 8821CU | rtw88 (USB) | `kmod-rtw88-8821cu` |
 | RTL8812AU | rtw88 (USB) | `kmod-rtw88-8812au` |
 | RTL8814AU | rtw88 (USB) | `kmod-rtw88-8814au` |
-| MT7921AU (WiFi 6E) | mt76 `mt7921u` | `kmod-mt7921u` |
 | MT7612U (WiFi 5) | mt76 `mt76x2u` | `kmod-mt76x2u` |
+
+> MT7921AU（WiFi 6E，`kmod-mt7921u`）驱动已自 R12 移除：在 7.4-rc6 × Airoha xhci-mtk 平台上数据面不可用（probe 正常，但任何扫描/关联/收发都触发固件重载 → USB 摘除重枚举），该卡已弃用。删除该包同时不再携带隐藏依赖 mt7921-common/mt792x-usb 与 MT7961 固件；mt76 核心仍由 `kmod-mt76x2u` 保留。
 
 ### 无线用户态（重要）
 
