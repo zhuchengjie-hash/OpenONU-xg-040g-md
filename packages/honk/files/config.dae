@@ -164,11 +164,11 @@ assets {
     }
 }
 
-# doona 面板：http://路由器IP:9090/ui/，首次打开创建管理员
+# doona 面板：http://路由器IP:9527/ui/，首次打开创建管理员
 experimental {
     native_api {
         enabled: true
-        listen: '0.0.0.0:9090'
+        listen: '0.0.0.0:9527'
         password_auth: true
         config_write: true
         ui: embedded
