@@ -1,0 +1,11 @@
+#!/bin/sh
+# 首次刷机（保留配置升级场景）：为已存在的无线 radio 补默认国家码。
+# country='00' 会让 hostapd 报 "Invalid country_code" 拒绝启动 AP。
+# 首启全新生成场景由 hotplug.d/ieee80211/21-wifi-country-cn 处理
+# （wireless 配置由 wifi-detect 在 uci-defaults 之后生成）。
+for radio in $(uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.]*\)=wifi-device$/\1/p"); do
+	[ -n "$(uci -q get wireless.$radio.country)" ] || uci set wireless.$radio.country='CN'
+done
+uci commit wireless
+
+exit 0
