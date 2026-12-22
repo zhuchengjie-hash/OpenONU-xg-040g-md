@@ -1,0 +1,7 @@
+#!/bin/sh
+# daeuniverse-pkg 助手脚本必须可执行，否则 luci-app-honk/dae 的
+# 升级/状态查询会报 "apk 执行失败，退出码为 127"（实际 Permission denied）。
+# 上游 feed (luci-lib-daeuniverse) 打包时丢失执行位，这里兜底修复。
+[ -f /usr/libexec/daeuniverse-pkg ] && chmod +x /usr/libexec/daeuniverse-pkg
+
+exit 0
