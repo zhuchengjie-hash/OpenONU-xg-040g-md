@@ -10,6 +10,12 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
 
 on:
+  # R12: push-triggered build (local API credential unavailable for
+  # workflow_dispatch right now). A later commit removing this block
+  # will NOT itself trigger a run: GitHub evaluates the workflow file
+  # from the pushed head commit, which by then has no push trigger.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       openonu_ref:
@@ -120,6 +126,9 @@ jobs:
           # the nikki payload so both end up in the image.
           cp -a overlay/. openonu/files/
           find openonu/files/etc/uci-defaults -type f | while read -r f; do chmod 755 "$f"; done
+          # Belt-and-braces: hotplug scripts must be executable in the image
+          # even if git mode was lost in transit (API-created commits are 644).
+          find openonu/files/etc/hotplug.d -type f | while read -r f; do chmod 755 "$f"; done
           ls -la openonu/files/etc/uci-defaults/
           # Hard check: the fixed nikkic API secret uci-default must ship.
           test -f openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
