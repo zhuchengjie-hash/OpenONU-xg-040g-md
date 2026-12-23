@@ -6,8 +6,13 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 #   - honk + luci-app-honk  (eBPF 代理, daeuniverse, 官方预编译二进制)
 #   - nikki-concord         (Concord 内核 + Zashboard, user-7392, release ipk)
 #
-# 触发: Actions 页面 -> Run workflow
+# 触发: push(main) 或 Actions 页面 -> Run workflow
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
+#
+# R14 (2026-12-23): 上游 base 钉在 e885d84（与 R11 完全同款）。上游 main 于
+# 2026-12-22 前进到 b97342b（4 commits: airoha PSE/PPE 补丁族、schedutil
+# 默认 governor、procd/APK 安全更新、rtl9617c 修复），由此编出的 R13 固件
+# 在 XG-040G-MD 上无法启动。回退待查，上游修复后再解除钉版。
 
 on:
   # R12: push-triggered build (local API credential unavailable for
@@ -21,7 +26,7 @@ on:
       openonu_ref:
         description: "OpenONU upstream branch/tag/commit to build"
         required: false
-        default: "main"
+        default: "e885d84f8aa3de2e50ccacbeb2e4cc442c11b02c"
       include_recovery:
         description: "Also build initramfs recovery image"
         type: boolean
@@ -59,11 +64,19 @@ jobs:
       - name: Checkout this repository (custom packages & scripts)
         uses: actions/checkout@v6
 
-      - name: Clone upstream OpenONU
+      - name: Clone upstream OpenONU (pinned to e885d84)
         run: |
-          git clone --depth 1 \
-            "https://github.com/OpenONU/OpenONU.git" \
-            -b "${{ inputs.openonu_ref || 'main' }}" openonu
+          # R14: base pinned to e885d84 (the exact R11 base) because upstream
+          # main advanced to b97342b (2026-12-22) and the resulting R13 image
+          # does not boot on the XG-040G-MD. Use "git fetch <sha>" instead of
+          # "clone -b": GitHub allows fetching raw full commit SHAs
+          # (allowAnySHA1InWant), but "clone -b" only accepts branch/tag refs.
+          REF="${{ inputs.openonu_ref || 'e885d84f8aa3de2e50ccacbeb2e4cc442c11b02c' }}"
+          git init -q openonu
+          git -C openonu remote add origin \
+            "https://github.com/OpenONU/OpenONU.git"
+          git -C openonu fetch --depth 1 origin "$REF"
+          git -C openonu checkout -q FETCH_HEAD
           cd openonu
           git rev-parse --short HEAD
           du -sh .
@@ -361,6 +374,8 @@ jobs:
           - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
           开机自动把 wwan/wwan6 绑定到当前 STA 无线网卡，任意同硬件设备 ×
           任意 USB WiFi 卡 × 任意 USB 口通用，杜绝"网络设备不存在"。
+          - **R14**: 上游 base 钉回 `e885d84`（与 R11 完全同款）。R13（上游
+          b97342b）产物在 XG-040G-MD 上无法启动，回退待上游排查。
 
           #### 刷机须知
 
