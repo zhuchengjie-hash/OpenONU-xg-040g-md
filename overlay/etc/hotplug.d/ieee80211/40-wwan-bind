@@ -1,0 +1,71 @@
+[ "$ACTION" = "add" ] || exit 0
+
+# Universal wwan/wwan6 auto-binding (R12 default, no hardcoded paths/names).
+#
+# At coldplug/hotplug time, find the wifi-iface whose network list contains
+# "wwan", resolve its radio -> wiphy -> managed-type netdev (whatever it is
+# named this boot: phyX-staN, rtl8814u-sta0, ...), and pin that netdev as
+# the device of network.wwan and network.wwan6. Idempotent: exits silently
+# when the binding is already correct. Survives reboots, re-plugs, cards
+# swapped between USB ports, and different cards entirely.
+#
+# Works because it runs BEFORE netifd reads /etc/config/network on boot
+# (coldplug phase), so the interface comes up on the first try.
+
+# 1) find first wifi-iface: mode=sta, network contains wwan
+STASECT=
+for s in $(uci -q show wireless | awk -F= '/^wireless[.][^.]+=wifi-iface$/{n=split($1,a,"."); print a[n]}'); do
+	[ "$(uci -q get wireless.$s.mode)" = "sta" ] || continue
+	echo " $(uci -q get wireless.$s.network) " | grep -q " wwan " || continue
+	STASECT=$s
+	break
+done
+[ -n "$STASECT" ] || exit 0
+
+RADIO=$(uci -q get wireless.$STASECT.device)
+PATHWANT=$(uci -q get wireless.$RADIO.path)
+[ -n "$PATHWANT" ] || exit 0
+
+# 2) find the wiphy whose device path matches the radio path
+#    (retry: dongles re-enumerate during driver first-load)
+WPHY=
+for i in 1 2 3 4 5; do
+	for p in /sys/class/ieee80211/*; do
+		DEVP=$(readlink -f "$p/device" 2>/dev/null)
+		case "$DEVP" in
+			*"$PATHWANT") WPHY=${p##*/} ;;
+		esac
+		[ -n "$WPHY" ] && break
+	done
+	[ -n "$WPHY" ] && break
+	sleep 2
+done
+[ -n "$WPHY" ] || exit 0
+
+# 3) find the managed-type netdev of that wiphy via its phy80211 sysfs link
+#    (basename compare; not tied to iw output formatting)
+DEV=
+for i in 1 2 3 4 5; do
+	DEV=
+	for n in /sys/class/net/*; do
+		pl=$(readlink -f "$n/phy80211" 2>/dev/null)
+		[ "${pl##*/}" = "$WPHY" ] || continue
+		nd=${n##*/}
+		iw dev "$nd" info 2>/dev/null | grep -q "type managed" || continue
+		DEV=$nd
+		break
+	done
+	[ -n "$DEV" ] && break
+	sleep 2
+done
+[ -n "$DEV" ] || exit 0
+
+# 4) pin the binding when it differs (also covers port swaps / new cards)
+CUR=$(uci -q get network.wwan.device)
+[ "$CUR" = "$DEV" ] && exit 0
+
+uci set network.wwan.device="$DEV"
+uci set network.wwan6.device="$DEV"
+uci commit network
+/etc/init.d/network reload >/dev/null 2>&1
+logger -t wwan-bind "bound wwan/wwan6 to $DEV (was: ${CUR:-none})"

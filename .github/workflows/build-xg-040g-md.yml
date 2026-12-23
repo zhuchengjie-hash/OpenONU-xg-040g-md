@@ -126,6 +126,15 @@ jobs:
             echo "ERROR: 99_z-nikkic-admin-secret uci-default missing"; exit 1; }
           grep -q "nikkic.mixin.api_secret" openonu/files/etc/uci-defaults/99_z-nikkic-admin-secret || {
             echo "ERROR: 99_z-nikkic-admin-secret does not pin api_secret"; exit 1; }
+          # Hard check: universal wwan/wwan6 auto-binding hotplug must ship
+          # (R12: kills the "network device does not exist" wwan breakage on
+          #  any unit / any USB WiFi card, by binding at coldplug time).
+          test -f openonu/files/etc/hotplug.d/ieee80211/40-wwan-bind || {
+            echo "ERROR: 40-wwan-bind hotplug missing"; exit 1; }
+          test -x openonu/files/etc/hotplug.d/ieee80211/40-wwan-bind || {
+            echo "ERROR: 40-wwan-bind lacks the exec bit"; exit 1; }
+          grep -q "wwan-bind" openonu/files/etc/hotplug.d/ieee80211/40-wwan-bind || {
+            echo "ERROR: 40-wwan-bind content looks wrong"; exit 1; }
 
       - name: Normalize kernel version string (7.4-rc6 -> 7.4.0)
         working-directory: openonu
@@ -141,13 +150,19 @@ jobs:
           # kernel.org has no linux-7.4.0 release yet (7.4 is still at rc6):
           # pre-seed dl/ with the rc6 source re-packed under the expected
           # name and top-level directory, then pin its hash.
+          # Primary source is codeload.github.com (git.kernel.org snapshots
+          # are intermittently blocked by the Anubis anti-bot proxy and
+          # killed run #12); kernel.org is kept as a fallback.
           mkdir -p dl
-          curl -fSL --retry 5 --connect-timeout 30 \
+          curl -fSL --retry 3 --connect-timeout 30 \
+            -o /tmp/linux-7.4-rc6.tar.gz \
+            "https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v7.4-rc6" \
+          || curl -fSL --retry 3 --connect-timeout 30 \
             -o /tmp/linux-7.4-rc6.tar.gz \
             "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/snapshot/linux-7.4-rc6.tar.gz"
           mkdir -p /tmp/krepack
           tar xzf /tmp/linux-7.4-rc6.tar.gz -C /tmp/krepack
-          mv /tmp/krepack/linux-7.4-rc6 /tmp/krepack/linux-7.4.0
+          mv /tmp/krepack/linux-* /tmp/krepack/linux-7.4.0
           tar -C /tmp/krepack -c -I 'xz -T0 -1' -f dl/linux-7.4.0.tar.xz linux-7.4.0
           NEW_HASH=$(sha256sum dl/linux-7.4.0.tar.xz | cut -d' ' -f1)
           sed -i "s|^LINUX_KERNEL_HASH-7.4-rc6 = .*|LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH|" \
@@ -334,6 +349,9 @@ jobs:
           - RTL8814AU → `kmod-rtw88-8814au`
           - MT7612U → `kmod-mt76x2u`
           - (MT7921AU 驱动已自 R12 移除：7.4-rc6 × Airoha USB 平台数据面不可用)
+          - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
+          开机自动把 wwan/wwan6 绑定到当前 STA 无线网卡，任意同硬件设备 ×
+          任意 USB WiFi 卡 × 任意 USB 口通用，杜绝"网络设备不存在"。
 
           #### 刷机须知
 
