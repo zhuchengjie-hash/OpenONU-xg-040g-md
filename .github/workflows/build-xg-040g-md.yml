@@ -6,25 +6,27 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 #   - honk + luci-app-honk  (eBPF 代理, daeuniverse, 官方预编译二进制)
 #   - nikki-concord         (Concord 内核 + Zashboard, user-7392, release ipk)
 #
-# 触发: Actions 页面 -> Run workflow（手动；上游 base 已钉版，见下方 clone 步骤）
+# 触发: Actions 页面 -> Run workflow（手动；上游 base 默认跟随最新 main）
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
 #
-# R14 (2026-12-24): 上游 base 钉在 3382c1d。R13（base b97342b）无法启动的
-# 根因已定案：b97342b 含安全更新 ucode 2026-12-13，netifd handler_load() 读
-# 配置到 EOF 后永久空转 -> 网络接口永不上线（刷完"起不来"）。上游 6dc3938
-# 已修复该死循环。钉版保证可复现，后续升级手动推进。
+# R14 (2026-12-24): R13（base b97342b）无法启动的根因已定案：b97342b 含
+# 安全更新 ucode 2026-12-13，netifd handler_load() 读配置到 EOF 后永久空转
+# -> 网络接口永不上线（刷完"起不来"）。上游 6dc3938 已修复该死循环。
+#
+# base 策略（2026-12-24 用户决策）：自动跟随上游最新 main；需要复现某次
+# 构建时，在 dispatch input openonu_ref 填完整 commit SHA 即可临时钉版。
 
 on:
   # R14: push trigger removed (added in R12 only because dispatch
-  # credentials were unavailable then). Builds are now started manually
-  # from the Actions tab (Run workflow); the upstream base is pinned in
-  # the clone step below, so manual runs are reproducible.
+  # credentials were unavailable then). Builds are started manually
+  # from the Actions tab (Run workflow). Upstream base follows latest
+  # main by default; pin a specific commit via openonu_ref if needed.
   workflow_dispatch:
     inputs:
       openonu_ref:
-        description: "OpenONU upstream branch/tag/commit to build"
+        description: "OpenONU upstream branch/tag/commit (default: latest main)"
         required: false
-        default: "3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9"
+        default: "main"
       include_recovery:
         description: "Also build initramfs recovery image"
         type: boolean
@@ -62,18 +64,16 @@ jobs:
       - name: Checkout this repository (custom packages & scripts)
         uses: actions/checkout@v6
 
-      - name: Clone upstream OpenONU (pinned to 3382c1d)
+      - name: Clone upstream OpenONU (default: latest main)
         run: |
-          # R14: base pinned to 3382c1d (upstream main @ 2026-12-23), the
-          # first HEAD carrying the netifd/ucode EOF-hang fix (6dc3938) --
-          # the actual root cause of R13 (base b97342b) not booting: netifd
-          # handler_load() spun forever after the ucode 2026-12-13 bump, so
-          # no interface ever came up. Pinning keeps builds reproducible;
-          # bump deliberately, never float "main". Use "git fetch <sha>"
-          # instead of "clone -b": GitHub allows fetching raw full commit
+          # 2026-12-24 decision: base auto-follows upstream main again --
+          # the user prefers taking upstream fixes immediately over strict
+          # reproducibility (R13's ucode/netifd EOF hang is fixed upstream
+          # by 6dc3938). To reproduce an older build, put its full commit
+          # SHA in openonu_ref: GitHub allows fetching raw full commit
           # SHAs (allowAnySHA1InWant), but "clone -b" only accepts
-          # branch/tag refs.
-          REF="${{ inputs.openonu_ref || '3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9' }}"
+          # branch/tag refs, hence this init+fetch+checkout dance.
+          REF="${{ inputs.openonu_ref || 'main' }}"
           git init -q openonu
           git -C openonu remote add origin \
             "https://github.com/OpenONU/OpenONU.git"
@@ -376,8 +376,8 @@ jobs:
           - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
           开机自动把 wwan/wwan6 绑定到当前 STA 无线网卡，任意同硬件设备 ×
           任意 USB WiFi 卡 × 任意 USB 口通用，杜绝"网络设备不存在"。
-          - **R14**: 上游 base 钉在 `3382c1d`（含 netifd/ucode EOF 死循环修复
-          6dc3938——即 R13（b97342b）无法启动的根因）+ 桥接 PPE 性能修复等。
+          - **base 跟随最新**: 上游 base 自动取最新 main（2026-12-24 决策）；
+          R14 所含 6dc3938 已修复 R13（b97342b）的 netifd/ucode EOF 死循环。
 
           #### 刷机须知
 
