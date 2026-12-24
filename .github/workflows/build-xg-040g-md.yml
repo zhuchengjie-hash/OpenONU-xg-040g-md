@@ -6,7 +6,7 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 #   - honk + luci-app-honk  (eBPF 代理, daeuniverse, 官方预编译二进制)
 #   - nikki-concord         (Concord 内核 + Zashboard, user-7392, release ipk)
 #
-# 触发: push(main) 或 Actions 页面 -> Run workflow
+# 触发: Actions 页面 -> Run workflow（手动；上游 base 已钉版，见下方 clone 步骤）
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
 #
 # R14 (2026-12-24): 上游 base 钉在 3382c1d。R13（base b97342b）无法启动的
@@ -15,12 +15,10 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 # 已修复该死循环。钉版保证可复现，后续升级手动推进。
 
 on:
-  # R12: push-triggered build (local API credential unavailable for
-  # workflow_dispatch right now). A later commit removing this block
-  # will NOT itself trigger a run: GitHub evaluates the workflow file
-  # from the pushed head commit, which by then has no push trigger.
-  push:
-    branches: [main]
+  # R14: push trigger removed (added in R12 only because dispatch
+  # credentials were unavailable then). Builds are now started manually
+  # from the Actions tab (Run workflow); the upstream base is pinned in
+  # the clone step below, so manual runs are reproducible.
   workflow_dispatch:
     inputs:
       openonu_ref:
