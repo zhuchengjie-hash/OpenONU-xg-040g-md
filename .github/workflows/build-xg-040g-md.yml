@@ -9,10 +9,10 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 # 触发: push(main) 或 Actions 页面 -> Run workflow
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
 #
-# R14 (2026-12-23): 上游 base 钉在 e885d84（与 R11 完全同款）。上游 main 于
-# 2026-12-22 前进到 b97342b（4 commits: airoha PSE/PPE 补丁族、schedutil
-# 默认 governor、procd/APK 安全更新、rtl9617c 修复），由此编出的 R13 固件
-# 在 XG-040G-MD 上无法启动。回退待查，上游修复后再解除钉版。
+# R14 (2026-12-24): 上游 base 钉在 3382c1d。R13（base b97342b）无法启动的
+# 根因已定案：b97342b 含安全更新 ucode 2026-12-13，netifd handler_load() 读
+# 配置到 EOF 后永久空转 -> 网络接口永不上线（刷完"起不来"）。上游 6dc3938
+# 已修复该死循环。钉版保证可复现，后续升级手动推进。
 
 on:
   # R12: push-triggered build (local API credential unavailable for
@@ -26,7 +26,7 @@ on:
       openonu_ref:
         description: "OpenONU upstream branch/tag/commit to build"
         required: false
-        default: "e885d84f8aa3de2e50ccacbeb2e4cc442c11b02c"
+        default: "3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9"
       include_recovery:
         description: "Also build initramfs recovery image"
         type: boolean
@@ -64,14 +64,18 @@ jobs:
       - name: Checkout this repository (custom packages & scripts)
         uses: actions/checkout@v6
 
-      - name: Clone upstream OpenONU (pinned to e885d84)
+      - name: Clone upstream OpenONU (pinned to 3382c1d)
         run: |
-          # R14: base pinned to e885d84 (the exact R11 base) because upstream
-          # main advanced to b97342b (2026-12-22) and the resulting R13 image
-          # does not boot on the XG-040G-MD. Use "git fetch <sha>" instead of
-          # "clone -b": GitHub allows fetching raw full commit SHAs
-          # (allowAnySHA1InWant), but "clone -b" only accepts branch/tag refs.
-          REF="${{ inputs.openonu_ref || 'e885d84f8aa3de2e50ccacbeb2e4cc442c11b02c' }}"
+          # R14: base pinned to 3382c1d (upstream main @ 2026-12-23), the
+          # first HEAD carrying the netifd/ucode EOF-hang fix (6dc3938) --
+          # the actual root cause of R13 (base b97342b) not booting: netifd
+          # handler_load() spun forever after the ucode 2026-12-13 bump, so
+          # no interface ever came up. Pinning keeps builds reproducible;
+          # bump deliberately, never float "main". Use "git fetch <sha>"
+          # instead of "clone -b": GitHub allows fetching raw full commit
+          # SHAs (allowAnySHA1InWant), but "clone -b" only accepts
+          # branch/tag refs.
+          REF="${{ inputs.openonu_ref || '3382c1d48cdbc25c2eb84fd86a4d7ba9f71a0ca9' }}"
           git init -q openonu
           git -C openonu remote add origin \
             "https://github.com/OpenONU/OpenONU.git"
@@ -374,8 +378,8 @@ jobs:
           - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
           开机自动把 wwan/wwan6 绑定到当前 STA 无线网卡，任意同硬件设备 ×
           任意 USB WiFi 卡 × 任意 USB 口通用，杜绝"网络设备不存在"。
-          - **R14**: 上游 base 钉回 `e885d84`（与 R11 完全同款）。R13（上游
-          b97342b）产物在 XG-040G-MD 上无法启动，回退待上游排查。
+          - **R14**: 上游 base 钉在 `3382c1d`（含 netifd/ucode EOF 死循环修复
+          6dc3938——即 R13（b97342b）无法启动的根因）+ 桥接 PPE 性能修复等。
 
           #### 刷机须知
 
