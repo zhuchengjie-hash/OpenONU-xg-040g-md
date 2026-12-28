@@ -259,7 +259,7 @@ jobs:
             grep -qE "$1" .config || {
               echo "::error::ASSERT FAILED: $1"
               echo "--- .config device/target lines ---"
-              grep -E "^CONFIG_TARGET|^CONFIG_TESTING" .config || echo "(none)"
+              grep -E "^CONFIG_TARGET|^CONFIG_LINUX_7" .config || echo "(none)"
               echo "--- .config usb-wifi / autoreboot lines ---"
               grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-compat)" .config || echo "(none)"
               echo "--- .config custom package lines ---"
@@ -267,7 +267,11 @@ jobs:
               exit 1
             }
           }
-          assert '^CONFIG_TESTING_KERNEL=y$'
+          # Since upstream promoted 7.4 final to the stable KERNEL_PATCHVER
+          # (no KERNEL_TESTING_PATCHVER left for airoha), CONFIG_TESTING_KERNEL
+          # no longer exists in .config -- verified via the target Makefile:
+          grep -q '^KERNEL_PATCHVER:=7.4$' target/linux/airoha/Makefile || {
+            echo "::error::airoha KERNEL_PATCHVER is not 7.4"; exit 1; }
           assert '^CONFIG_TARGET_MULTI_PROFILE=y$'
           assert '^CONFIG_TARGET_PER_DEVICE_ROOTFS=y$'
           assert "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_${DEVICE}=y$"
@@ -299,7 +303,7 @@ jobs:
           echo "=== Verified custom packages ==="
           grep -E '^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-lib-daeuniverse|vmlinux-btf-builtin|kmod-tun|v2ray-geoip|v2ray-geosite|luci-compat)=' .config || true
           echo "=== Key options ==="
-          grep -E '^(CONFIG_TESTING_KERNEL|CONFIG_BPF_TOOLCHAIN|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_dae=|CONFIG_PACKAGE_samba4-server=|CONFIG_PACKAGE_tailscale=)' .config || true
+          grep -E '^(CONFIG_LINUX_7_4|CONFIG_BPF_TOOLCHAIN|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_dae=|CONFIG_PACKAGE_samba4-server=|CONFIG_PACKAGE_tailscale=)' .config || true
 
       - name: Download source packages
         working-directory: openonu
@@ -372,7 +376,7 @@ jobs:
           ### OpenONU Firmware for Nokia XG-040G-MD (UBI)
 
           - **Device**: `nokia_xg-040g-md-ubi` (Airoha AN7581, EN8811H 2.5G, XGS-PON)
-          - **Kernel**: Linux 7.4 (`CONFIG_TESTING_KERNEL=y`)
+          - **Kernel**: Linux 7.4.0 (7.4 final, stable KERNEL_PATCHVER)
           - **Format**: UBI FIT `.itb` (`sysupgrade` + `initramfs-recovery`)
           - **Extra packages**:
           - `luci-app-harbor-file` — 文件管理 (destan19)
