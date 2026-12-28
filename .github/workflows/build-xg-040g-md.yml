@@ -294,10 +294,16 @@ jobs:
           assert '^CONFIG_PACKAGE_kmod-rtl8821cu=y$'
           assert '^CONFIG_PACKAGE_kmod-rtl8812au=y$'
           assert '^CONFIG_PACKAGE_kmod-rtl8814au=y$'
-          # MT7921AU (kmod-mt7921u) dropped in R12: its data plane is broken
-          # on 7.4-rc6 x Airoha xhci-mtk (probe OK, any traffic -> USB reset).
-          # Keep MT7612U as the only mt76 USB driver.
           assert '^CONFIG_PACKAGE_kmod-mt76x2u=y$'
+          # MT7921AU revived (2026-12-29): the R12 removal was based on the
+          # 7.4-rc6-era mt76 whose data plane broke on Airoha xhci-mtk and
+          # whose AP path deadlocked (dev->mutex x iflist_mtx). The current
+          # base mt76 (openwrt/mt76 e64dbfa) already carries both fix sets
+          # upstream (USB transport hardening + mt7921 _mtx iter refactor),
+          # verified directly in the source tree on 2026-12-29 -- no pbs05
+          # fork or extra patches needed (openwrt PR #25496 content is
+          # already in this snapshot).
+          assert '^CONFIG_PACKAGE_kmod-mt7921u=y$'
           # Scheduled reboot LuCI app (vendored package, Chinese UI embedded)
           assert '^CONFIG_PACKAGE_luci-app-autoreboot=y$'
           assert '^CONFIG_PACKAGE_luci-compat=y$'
@@ -396,7 +402,9 @@ jobs:
             声明 1 STA + 1 AP 同信道组合，**USB 卡 STA+AP 共存**（树内 rtw88 不支持并发）
           - 8811CU/8821CU → `kmod-rtl8821cu`；RTL8812AU → `kmod-rtl8812au`；RTL8814AU → `kmod-rtl8814au`
           - MT7612U → `kmod-mt76x2u`
-          - (MT7921AU 驱动已自 R12 移除：7.4-rc6 × Airoha USB 平台数据面不可用)
+          - MT7921AU → `kmod-mt7921u`（**R21 复活**：base 的 mt76 主线快照已含
+            USB 传输加固与 MT7921 锁反转修复，R12 移除时依据的两个故障均已在上游修复；
+            首选 STA 中继，AP 模式待实机验证）
           - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
           开机自动把 wwan/wwan6 绑定到当前 STA 无线网卡，任意同硬件设备 ×
           任意 USB WiFi 卡 × 任意 USB 口通用，杜绝"网络设备不存在"。
