@@ -19,15 +19,15 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=honk
 # apk version format: dots are not allowed inside the pre-release suffix,
-# so upstream tag v0.1.0-beta.7 becomes package version 0.1.0_beta7
+# so upstream tag v0.1.0-beta.8 becomes package version 0.1.0_beta8
 # (same translation as the upstream daeuniverse packaging).
-PKG_VERSION:=0.1.0_beta7
-PKG_RELEASE:=3
+PKG_VERSION:=0.1.0_beta8
+PKG_RELEASE:=1
 
-HONK_UPSTREAM_TAG:=v0.1.0-beta.7
+HONK_UPSTREAM_TAG:=v0.1.0-beta.8
 PKG_SOURCE:=honk-core-$(HONK_UPSTREAM_TAG)-aarch64-unknown-linux-musl-full.tar.gz
 PKG_SOURCE_URL:=https://github.com/daeuniverse/honk/releases/download/$(HONK_UPSTREAM_TAG)
-PKG_HASH:=27f7ec240766f0147f309dcd46393bb8a20c7661140523a202574d89309e398d
+PKG_HASH:=059d86d444758e4dd2aa5840a55de3523be7fc1a887e27bfebf572a2771db8a8
 
 # IMPORTANT: must match the top-level directory inside the release tarball.
 # The buildroot unpack runs `tar -C $(BUILD_DIR)`, so the extracted directory

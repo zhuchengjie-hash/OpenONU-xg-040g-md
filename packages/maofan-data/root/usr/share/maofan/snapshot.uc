@@ -2,7 +2,8 @@
 import * as fs from 'fs';
 import { connect } from 'ubus';
 import { cursor } from 'uci';
-import { discover_wans, strip_vlan } from './wan.uc';
+import { discover_wans, strip_vlan, read_wan_device_counters } from './wan.uc';
+import { collect_pon_status } from './pon.uc';
 import { query_wireless } from './wifi.uc';
 import { canon_ip } from './iputil.uc';
 
@@ -68,6 +69,32 @@ let now = time();
 let board = call('system', 'board');
 let info = call('system', 'info');
 
+// Some QWRT builds omit the "root" object from ubus system info even though
+// df(1) still sees the overlay filesystem (from PR #96). Supports both single-line
+// and wrapped long-device-name df output.
+if (!info.root || info.root.total == null || info.root.avail == null) {
+	let df_text = trim(command('df -Pk /overlay 2>/dev/null || df -k /overlay 2>/dev/null || df -Pk / 2>/dev/null || df -k / 2>/dev/null'));
+	let df_lines = split(df_text, '\n');
+	for (let i = 1; i < length(df_lines); i++) {
+		let cols = split(trim(df_lines[i]), /\s+/);
+		let pidx = -1;
+		for (let j = length(cols) - 1; j >= 3; j--) {
+			if (match(cols[j], /^\d+%$/)) {
+				pidx = j;
+				break;
+			}
+		}
+		if (pidx >= 3) {
+			let total_k = +cols[pidx - 3];
+			let avail_k = +cols[pidx - 1];
+			if (total_k > 0 && avail_k >= 0) {
+				info.root = { total: total_k, avail: avail_k };
+				break;
+			}
+		}
+	}
+}
+
 let wan_info = discover_wans(cfg, call);
 let primary = wan_info.primary;
 let iface = primary?.name ?? 'wan';
@@ -76,24 +103,15 @@ let lan = wan_info.by_name['lan'] ?? call('network.interface.lan', 'status');
 
 let counters = null;
 let wan_counters = {};
-let seen_cdev = {};
+let ctr_res = read_wan_device_counters(wan_info);
 let sum_rx = 0, sum_tx = 0, have_counters = false;
-for (let w in wan_info.wans) {
-	let wdev = w.device;
-	if (w.up && type(wdev) == 'string' && match(wdev, /^[A-Za-z0-9_.:-]{1,32}$/)) {
-		let rx = num('/sys/class/net/' + wdev + '/statistics/rx_bytes');
-		let tx = num('/sys/class/net/' + wdev + '/statistics/tx_bytes');
-		if (rx != null && tx != null) {
-			wan_counters[w.name] = { rx: rx, tx: tx };
-			if (!seen_cdev[wdev]) {
-				seen_cdev[wdev] = true;
-				sum_rx += rx;
-				sum_tx += tx;
-				have_counters = true;
-			}
-		}
-	}
+for (let item in ctr_res.list) {
+	sum_rx += item.rx;
+	sum_tx += item.tx;
+	have_counters = true;
 }
+for (let wname, cinfo in ctr_res.by_wan)
+	wan_counters[wname] = { rx: cinfo.rx, tx: cinfo.tx };
 if (have_counters)
 	counters = { rx: sum_rx, tx: sum_tx };
 
@@ -357,6 +375,45 @@ function radio_sort_tier(r) {
 	return 0;
 }
 
+function iface_is_up(devname) {
+	if (type(devname) != 'string' || !match(devname, /^[A-Za-z0-9_.-]{1,32}$/))
+		return true;
+	let raw = fs.readfile('/sys/class/net/' + devname + '/flags');
+	if (raw == null)
+		return true;
+	let t = lc(trim(raw));
+	if (substr(t, 0, 2) == '0x')
+		t = substr(t, 2);
+	if (!length(t) || !match(t, /^[0-9a-f]+$/))
+		return true;
+	let last = ord(t, length(t) - 1);
+	let nib = last >= 97 ? (last - 87) : (last - 48);
+	return (nib & 1) != 0;
+}
+
+let wifi_dev_disabled = {};
+let wifi_dev_htmode = {};
+let wifi_iface_disabled = {};
+let wifi_iface_dev = {};
+cfg.foreach('wireless', 'wifi-device', (s) => {
+	let name = s['.name'];
+	if (!name)
+		return;
+	if (s.disabled == '1')
+		wifi_dev_disabled[name] = true;
+	if (type(s.htmode) == 'string' && length(trim(s.htmode)))
+		wifi_dev_htmode[name] = trim(s.htmode);
+});
+cfg.foreach('wireless', 'wifi-iface', (s) => {
+	let ifn = type(s.ifname) == 'string' ? trim(s.ifname) : '';
+	if (!length(ifn))
+		return;
+	if (type(s.device) == 'string' && length(s.device))
+		wifi_iface_dev[ifn] = s.device;
+	if (s.disabled == '1' || (s.device && wifi_dev_disabled[s.device]))
+		wifi_iface_disabled[ifn] = true;
+});
+
 let wifi_query_mode = lc(trim('' + (cfg.get('maofan', 'main', 'wifi_query') ?? 'auto')));
 let wifi_res = query_wireless(call, wifi_query_mode);
 let wireless = {};
@@ -365,11 +422,27 @@ for (let entry in (wifi_res.list ?? [])) {
 	let radio = entry.device;
 	let rinfo = entry.info ?? {};
 	let assoc = entry.assoc ?? [];
+	// Skip pre-created VAP interfaces that are disabled in UCI or administratively DOWN (e.g. MTK mt_wifi)
+	if (!length(assoc) && (wifi_iface_disabled[radio] || !iface_is_up(radio)))
+		continue;
 	let freq = rinfo.frequency ?? 0;
 	let band = freq >= 5900 ? '6 GHz' : (freq >= 5000 ? '5 GHz' : '2.4 GHz');
 	let ssid_l = lc(rinfo.ssid ?? '');
 	let dev_l = lc(radio ?? '');
 	let is_bh = match(ssid_l, /^(bh[-_]|backhaul)/) != null || match(dev_l, /(^|[-_])(bh|backhaul|mesh)/) != null;
+	let htmode = rinfo.htmode ?? null;
+	let uci_dev = wifi_iface_dev[radio];
+	let uci_ht = uci_dev ? wifi_dev_htmode[uci_dev] : null;
+	// MTK closed-source mt_wifi (ra*/rai*/rax*) reports EHT radios as HE<width> in iwinfo;
+	// preserve the runtime operating width (e.g. HE80 -> EHT80) so DFS downgrades remain visible.
+	if (uci_ht && substr(uc(uci_ht), 0, 3) == 'EHT' && match(dev_l, /^(ra|rai|rax)\d+$/)) {
+		let cur_ht = htmode ? uc('' + htmode) : '';
+		let hm = match(cur_ht, /^HE(\d+)$/);
+		if (hm)
+			htmode = 'EHT' + hm[1];
+		else if (!length(cur_ht))
+			htmode = uc(uci_ht);
+	}
 	if (rinfo.mode == 'Master' && type(rinfo.ssid) == 'string' && length(rinfo.ssid)) {
 		push(radios, {
 			device: radio,
@@ -377,29 +450,31 @@ for (let entry in (wifi_res.list ?? [])) {
 			band: band,
 			channel: rinfo.channel ?? null,
 			frequency: rinfo.frequency ?? null,
-			htmode: rinfo.htmode ?? null,
+			htmode: htmode,
 			encryption: format_wifi_encryption(rinfo.encryption),
 			clients: length(assoc),
 			is_backhaul: is_bh
 		});
 	}
-	for (let station in assoc) {
-		if (station.mac) {
-			let rx_rate = station.rx?.rate ? int(station.rx.rate / 100.0 + 0.5) / 10.0 : null;
-			let tx_rate = station.tx?.rate ? int(station.tx.rate / 100.0 + 0.5) / 10.0 : null;
-			wireless[lc(station.mac)] = {
-				device: radio,
-				ssid: rinfo.ssid ?? null,
-				band: band,
-				signal: station.signal,
-				noise: station.noise,
-				connected_time: station.connected_time,
-				wifi_gen: detect_wifi_gen(station),
-				mhz: station.rx?.mhz ?? station.tx?.mhz ?? null,
-				nss: station.rx?.nss ?? station.tx?.nss ?? null,
-				rx_rate: rx_rate,
-				tx_rate: tx_rate
-			};
+	if (rinfo.mode == 'Master' && !match(dev_l, /^(apcli|sta|wds)/)) {
+		for (let station in assoc) {
+			if (station.mac) {
+				let rx_rate = station.rx?.rate ? int(station.rx.rate / 100.0 + 0.5) / 10.0 : null;
+				let tx_rate = station.tx?.rate ? int(station.tx.rate / 100.0 + 0.5) / 10.0 : null;
+				wireless[lc(station.mac)] = {
+					device: radio,
+					ssid: rinfo.ssid ?? null,
+					band: band,
+					signal: station.signal,
+					noise: station.noise,
+					connected_time: station.connected_time,
+					wifi_gen: detect_wifi_gen(station),
+					mhz: station.rx?.mhz ?? station.tx?.mhz ?? null,
+					nss: station.rx?.nss ?? station.tx?.nss ?? null,
+					rx_rate: rx_rate,
+					tx_rate: tx_rate
+				};
+			}
 		}
 	}
 }
@@ -413,7 +488,9 @@ sort(radios, (a, b) => {
 	return (a.ssid ?? '') < (b.ssid ?? '') ? -1 : ((a.ssid ?? '') > (b.ssid ?? '') ? 1 : 0);
 });
 
-// Wi-Fi temperature (open-source mac80211/hwmon + MTK closed-source iwpriv fallback)
+let self_pid = fs.readlink('/proc/self') ?? ('' + now);
+
+// Wi-Fi temperature (open-source mac80211/hwmon + MTK closed-source mwctl/iwpriv fallback)
 let wifi_temps = [];
 for (let h in (fs.glob('/sys/class/ieee80211/phy*/device/hwmon/hwmon*/temp1_input') ?? [])) {
 	let t = num(h);
@@ -431,21 +508,40 @@ if (!length(wifi_temps)) {
 	}
 }
 if (!length(wifi_temps) && length(radios)) {
+	let mwctl = fs.access('/usr/sbin/mwctl') ? '/usr/sbin/mwctl' : (fs.access('/sbin/mwctl') ? '/sbin/mwctl' : null);
 	let iwpriv = fs.access('/usr/sbin/iwpriv') ? '/usr/sbin/iwpriv' : (fs.access('/sbin/iwpriv') ? '/sbin/iwpriv' : null);
-	if (iwpriv) {
-		let seen_bands = {};
-		for (let r in radios) {
-			if (!match(r.device, /^[A-Za-z0-9_.-]{1,24}$/) || seen_bands[r.band])
-				continue;
-			let out = command(iwpriv + ' ' + r.device + ' stat 2>/dev/null');
-			let m = match(out, /CurrentTemperature\s*=\s*(-?\d+)/);
-			if (m) {
-				let tv = +m[1];
-				if (tv > 0 && tv < 150) {
-					push(wifi_temps, { band: r.band, temp: tv });
-					seen_bands[r.band] = true;
+	if (mwctl || iwpriv) {
+		const WIFI_TEMP_CACHE = '/tmp/maofan-wifi-temp.json';
+		let wt_stat = fs.stat(WIFI_TEMP_CACHE);
+		let wt_cached = (wt_stat && (now - (wt_stat.mtime ?? 0)) <= 15) ? parse(fs.readfile(WIFI_TEMP_CACHE) ?? '') : null;
+		if (type(wt_cached?.temps) == 'array') {
+			wifi_temps = wt_cached.temps;
+		} else {
+			let tools = [];
+			if (mwctl) push(tools, mwctl);
+			if (iwpriv) push(tools, iwpriv);
+			let seen_bands = {};
+			for (let r in radios) {
+				if (!match(r.device, /^[A-Za-z0-9_.-]{1,24}$/) || seen_bands[r.band])
+					continue;
+				for (let tool in tools) {
+					let out = command(tool + ' ' + r.device + ' stat 2>/dev/null');
+					let m = match(out, /CurrentTemperature\s*=\s*(-?\d+)/);
+					if (m) {
+						let tv = +m[1];
+						if (tv > 0 && tv < 150) {
+							push(wifi_temps, { band: r.band, temp: tv });
+							seen_bands[r.band] = true;
+							break;
+						}
+					}
 				}
 			}
+			let wt_tmp = WIFI_TEMP_CACHE + '.' + self_pid;
+			if (fs.writefile(wt_tmp, sprintf('%J', { temps: wifi_temps })))
+				fs.rename(wt_tmp, WIFI_TEMP_CACHE);
+			else
+				try { fs.unlink(wt_tmp); } catch (e) {}
 		}
 	}
 }
@@ -477,18 +573,33 @@ function collect_features() {
 		}
 	});
 	let hnat_hook = lc(trim(fs.readfile('/sys/kernel/debug/hnat/hook_toggle') ?? ''));
-	let mtk_hnat_on = (hnat_hook == 'enabled') || (ta_fp == 'mediatek_hnat' && ta_mh_eth && hnat_hook != 'disabled');
+	let mtkhnat_cfg = lc(trim('' + (cfg.get('mtkhnat', 'global', 'enable') ?? cfg.get('mtkhnat', 'global', 'enabled') ?? '')));
+	let mtkhnat_present = !!(fs.access('/sys/module/mtkhnat') || fs.access('/sys/kernel/debug/hnat'));
+	let mtkhnat_uci_on = (mtkhnat_cfg == '1' && mtkhnat_present && hnat_hook != 'disabled');
+	let mtk_hnat_on = (hnat_hook == 'enabled') || mtkhnat_uci_on || (ta_fp == 'mediatek_hnat' && ta_mh_eth && hnat_hook != 'disabled');
 	let ta_other_hnat = (ta_fp != 'mediatek_hnat' && index(ta_fp, 'hnat') >= 0);
+	// Qualcomm IPQ NSS/PPE/ECM hardware acceleration (#54)
+	let ecm_loaded = !!fs.access('/sys/module/ecm');
+	let nss_uci = lc(trim('' + (cfg.get('nss', 'general', 'enabled') ?? '')));
+	let ecm_v4_stop = trim(fs.readfile('/sys/kernel/debug/ecm/front_end_ipv4_stop') ?? '');
+	let ecm_v6_stop = trim(fs.readfile('/sys/kernel/debug/ecm/front_end_ipv6_stop') ?? '');
+	let ecm_stopped = (ecm_v4_stop == '1' && ecm_v6_stop != '0') || (nss_uci == '0');
+	let nss_hw_present = !!(fs.access('/sys/module/qca_nss_drv') || fs.access('/sys/module/qca_nss_ppe') ||
+		fs.access('/sys/kernel/debug/ecm/ecm_nss_ipv4') || fs.access('/sys/kernel/debug/ecm/ecm_ppe_ipv4') || nss_uci == '1');
+	let nss_on = ecm_loaded && !ecm_stopped && nss_hw_present;
+	let ecm_sfe_on = ecm_loaded && !ecm_stopped && !nss_hw_present;
 
 	let offload;
-	if (hnat_hook == 'enabled')
+	if (hnat_hook == 'enabled' || mtkhnat_uci_on)
 		offload = { enabled: true, mode: 'hw', label: '硬件加速' };
+	else if (nss_on)
+		offload = { enabled: true, mode: 'hw', label: 'NSS 硬件加速' };
 	else if (ta_has_fp && (ta_fp == 'none' || ta_fp == '0' || ta_fp == 'off' || ta_fp == 'disabled'))
 		offload = { enabled: false, mode: 'off', label: '未开启加速' };
 	else if (fw_hw || mtk_hnat_on || ta_fp == 'hw' || ta_other_hnat || ta_fp == 'flow_offloading_hw' || (ta_fp == 'flow_offloading' && ta_fo_hw))
 		offload = { enabled: true, mode: 'hw', label: '硬件加速' };
-	else if (index(ta_fp, 'shortcut_fe') >= 0 || ta_fp == 'sfe' || ta_fp == 'fast_classifier')
-		offload = { enabled: true, mode: 'sfe', label: 'SFE 加速' };
+	else if (ecm_sfe_on || index(ta_fp, 'shortcut_fe') >= 0 || ta_fp == 'sfe' || ta_fp == 'fast_classifier')
+		offload = { enabled: true, mode: 'sfe', label: ecm_sfe_on ? 'ECM 加速' : 'SFE 加速' };
 	else if (fw_sw || ta_fp == 'flow_offloading' || ta_fp == 'sw')
 		offload = { enabled: true, mode: 'sw', label: '软件流量卸载' };
 	else
@@ -501,38 +612,77 @@ function collect_features() {
 		label: cca ? (uc(cca) + (index(cca, 'bbr') == 0 ? ' 拥塞控制' : ' 算法')) : null
 	};
 
+	// Detect QiuSimons/FlowCone eBPF FullCone NAT (#57)
+	let flowcone_cfg_on = false;
+	cfg.foreach('flowcone', 'flowcone', (s) => {
+		if (s.enable_v4 == '1' || s.enable_v6 == '1' || s.enabled == '1')
+			flowcone_cfg_on = true;
+	});
+	let flowcone_on = flowcone_cfg_on && (fs.access('/var/run/flowcone.dev') || fs.access('/tmp/run/flowcone.dev'));
+
+	// Detect standalone fullconenat package (e.g. GL.iNet /etc/config/fullconenat)
+	let gl_fc = false;
+	cfg.foreach('fullconenat', null, (s) => {
+		if (s.enable == '1' || s.enabled == '1')
+			gl_fc = true;
+	});
+
 	// When TurboACC explicitly configures fullcone, follow it instead of stale firewall.@defaults[0].fullcone
 	let fullcone = {
-		enabled: ta_has_fc ? ta_fc : fw_fc,
-		label: 'FullCone NAT'
+		enabled: flowcone_on || gl_fc || (ta_has_fc ? ta_fc : fw_fc),
+		label: flowcone_on ? 'FlowCone' : 'FullCone NAT',
+		provider: flowcone_on ? 'flowcone' : null
 	};
 
 	return { offload, congestion, fullcone };
 }
 let features = collect_features();
 
-// Fast per-IP active connection counter (avoid per-line IPv6 canonicalization on low-spec routers)
-// + HW_OFFLOAD detection. /proc/net/nf_conntrack already emits lowercase expanded IPv6; we keep
-// raw IP strings as keys here and check both raw and canonical keys for each known LAN client.
+// Fast per-IP active connection counter with 9s atomic cache (#52)
+// + HW_OFFLOAD detection. Avoids per-line regex/IPv6 canonicalization on low-spec routers.
+const CT_SCAN_CACHE = '/tmp/maofan-ct-scan.json';
 let conn_by_ip = {};
 let has_hw_offload_flows = false;
-let ct_file = fs.open('/proc/net/nf_conntrack', 'r');
-if (ct_file) {
-	let line;
-	while ((line = ct_file.read('line')) != null && length(line)) {
-		if (!has_hw_offload_flows && index(line, '[HW_OFFLOAD]') >= 0)
-			has_hw_offload_flows = true;
-		let m = match(line, /\bsrc=([0-9a-fA-F:.]+)\s+dst=([0-9a-fA-F:.]+)/);
-		if (!m)
-			continue;
-		let k1 = m[1];
-		let k2 = m[2];
-		if (length(k1))
-			conn_by_ip[k1] = (conn_by_ip[k1] ?? 0) + 1;
-		if (length(k2) && k2 != k1)
-			conn_by_ip[k2] = (conn_by_ip[k2] ?? 0) + 1;
+let ct_cache_stat = fs.stat(CT_SCAN_CACHE);
+let ct_cache = null;
+if (ct_cache_stat && (now - (ct_cache_stat.mtime ?? 0)) <= 9)
+	ct_cache = parse(fs.readfile(CT_SCAN_CACHE) ?? '');
+if (type(ct_cache?.conn_by_ip) == 'object') {
+	conn_by_ip = ct_cache.conn_by_ip;
+	has_hw_offload_flows = !!ct_cache.hw_flows;
+} else {
+	let ct_file = fs.open('/proc/net/nf_conntrack', 'r');
+	if (ct_file) {
+		let line;
+		while ((line = ct_file.read('line')) != null && length(line)) {
+			if (!has_hw_offload_flows && index(line, '[HW_OFFLOAD]') >= 0)
+				has_hw_offload_flows = true;
+			let si = index(line, 'src=');
+			if (si < 0)
+				continue;
+			let tail = substr(line, si + 4);
+			let sp1 = index(tail, ' ');
+			if (sp1 <= 0)
+				continue;
+			let k1 = substr(tail, 0, sp1);
+			let di = index(tail, 'dst=');
+			if (di > sp1) {
+				let dtail = substr(tail, di + 4);
+				let sp2 = index(dtail, ' ');
+				let k2 = sp2 > 0 ? substr(dtail, 0, sp2) : trim(dtail);
+				if (length(k1))
+					conn_by_ip[k1] = (conn_by_ip[k1] ?? 0) + 1;
+				if (length(k2) && k2 != k1)
+					conn_by_ip[k2] = (conn_by_ip[k2] ?? 0) + 1;
+			}
+		}
+		ct_file.close();
 	}
-	ct_file.close();
+	let ct_tmp = CT_SCAN_CACHE + '.' + self_pid;
+	if (fs.writefile(ct_tmp, sprintf('%J', { conn_by_ip: conn_by_ip, hw_flows: has_hw_offload_flows })))
+		fs.rename(ct_tmp, CT_SCAN_CACHE);
+	else
+		try { fs.unlink(ct_tmp); } catch (e) {}
 }
 if (features?.offload)
 	features.offload.hw_flows = has_hw_offload_flows;
@@ -631,7 +781,35 @@ for (let mac, client in online_map) {
 	});
 }
 
-let usage = parse(command('/usr/libexec/maofan-run accounting 2>/dev/null'));
+// Guard against nlbwmon 32-bit counter wraparound on PPE/NSS hardware offload (#52)
+const U32_WRAP = 4294967296;
+function clean_u32(bytes, pkts) {
+	let b = +bytes || 0;
+	let p = +pkts || 0;
+	if (p >= U32_WRAP && b >= U32_WRAP && b < p * 40) {
+		let w = int(p / U32_WRAP);
+		b -= w * U32_WRAP;
+		if (b < 0)
+			b = b % U32_WRAP;
+	}
+	return b > 0 ? b : 0;
+}
+
+const ACCT_CACHE = '/tmp/maofan-acct-cache.json';
+let usage = null;
+let acct_stat = fs.stat(ACCT_CACHE);
+if (acct_stat && (now - (acct_stat.mtime ?? 0)) <= 15)
+	usage = parse(fs.readfile(ACCT_CACHE) ?? '');
+if (usage == null) {
+	usage = parse(command('/usr/libexec/maofan-run accounting 2>/dev/null'));
+	if (usage != null) {
+		let acct_tmp = ACCT_CACHE + '.' + self_pid;
+		if (fs.writefile(acct_tmp, sprintf('%J', usage)))
+			fs.rename(acct_tmp, ACCT_CACHE);
+		else
+			try { fs.unlink(acct_tmp); } catch (e) {}
+	}
+}
 let totals = {};
 if (type(usage?.columns) == 'array') {
 	let cols = {};
@@ -643,8 +821,8 @@ if (type(usage?.columns) == 'array') {
 			continue;
 		if (!totals[mac])
 			totals[mac] = { rx: 0, tx: 0 };
-		totals[mac].rx += +row[cols.rx_bytes] || 0;
-		totals[mac].tx += +row[cols.tx_bytes] || 0;
+		totals[mac].rx += clean_u32(+row[cols.rx_bytes] || 0, +row[cols.rx_pkts] || 0);
+		totals[mac].tx += clean_u32(+row[cols.tx_bytes] || 0, +row[cols.tx_pkts] || 0);
 	}
 }
 
@@ -724,6 +902,10 @@ function is_physical_wired_dev(name, switch_cpu_devs) {
 	if (match(lc(name), /^(wlan|phy[0-9]|ra[0-9]|rai[0-9]|rax[0-9]|apcli|wds|wl[0-9]|ath[0-9]|wifi|mesh)/))
 		return false;
 	let base = '/sys/class/net/' + name;
+	let link = fs.readlink(base);
+	// Reject virtual netdevs (e.g. veth pair named dheth0 in /sys/devices/virtual/net/, #101)
+	if (type(link) == 'string' && index(link, '/devices/virtual/') >= 0)
+		return false;
 	if (!fs.access(base + '/carrier'))
 		return false;
 	if (fs.access(base + '/wireless') || fs.access(base + '/phy80211'))
@@ -734,11 +916,23 @@ function is_physical_wired_dev(name, switch_cpu_devs) {
 	return true;
 }
 
-function collect_ports(wans, lan_status, uplink_role) {
+function collect_ports(wans, lan_status, uplink_role, pon_status) {
 	let ports = [];
 	let seen = {};
 	let wan_phys_devs = {};
 	let board_cfg = parse(fs.readfile('/etc/board.json'));
+
+	let make_wan_port = (wan_dev, label) => {
+		let is_pon = !!match(lc(wan_dev), /^pon[0-9]*$/);
+		let p = read_netdev_port(wan_dev, is_pon && label == 'WAN' ? 'PON' : label, 'wan', is_pon ? 'sfp' : 'rj45');
+		if (is_pon && pon_status && pon_status.device == wan_dev) {
+			if (pon_status.mode_label)
+				p.speed_text = pon_status.mode_label;
+			if (pon_status.rx_power != null)
+				p.pon_rx = pon_status.rx_power;
+		}
+		return p;
+	};
 
 	// Identify switch CPU devices (e.g. eth2) and SFP port masks from board.json
 	let switch_cpu_devs = {};
@@ -762,13 +956,35 @@ function collect_ports(wans, lan_status, uplink_role) {
 		}
 	}
 
+	const CELLULAR_PROTOS = {
+		wwan: true,
+		qmi: true,
+		mbim: true,
+		ncm: true,
+		modemmanager: true,
+		'3g': true,
+		gobinet: true
+	};
+
+	let is_cellular_wan = (w) => {
+		let pr = lc(trim('' + (w?.proto ?? w?.status?.proto ?? '')));
+		if (CELLULAR_PROTOS[pr])
+			return true;
+		let d = strip_vlan(w?.phys_device ?? w?.status?.device);
+		return type(d) == 'string' && !!match(d, /^(wwan|rmnet|qmi|cdc|usb|ccmni)/);
+	};
+
 	let resolve_wan_phys = (w) => {
+		if (is_cellular_wan(w))
+			return null;
 		let d = strip_vlan(w?.phys_device ?? w?.status?.device);
 		if (!d && w?.name) {
 			let uci_dev = cfg.get('network', w.name, 'device') ?? cfg.get('network', w.name, 'ifname');
 			if (type(uci_dev) == 'string')
 				d = strip_vlan(uci_dev);
 		}
+		if (type(d) == 'string' && match(d, /^(wwan|rmnet|qmi|cdc|usb|ccmni)/))
+			return null;
 		return d;
 	};
 
@@ -783,27 +999,40 @@ function collect_ports(wans, lan_status, uplink_role) {
 			let iname = s['.name'];
 			if (!iname || iname == 'loopback' || iname == 'lan')
 				return;
+			if (CELLULAR_PROTOS[lc(trim('' + (s.proto ?? '')))])
+				return;
 			let d = strip_vlan(type(s.device) == 'string' ? s.device : (type(s.ifname) == 'string' ? s.ifname : null));
-			if (type(d) == 'string' && is_physical_wired_dev(d, switch_cpu_devs))
+			if (type(d) == 'string' && !match(d, /^(wwan|rmnet|qmi|cdc|usb|ccmni)/) && is_physical_wired_dev(d, switch_cpu_devs))
 				wan_phys_devs[d] = true;
 		});
 
-		let wan_count = length(wans ?? []);
+		let wired_wans = [];
 		for (let w in (wans ?? [])) {
 			let wan_dev = resolve_wan_phys(w);
-			if (type(wan_dev) == 'string' && !seen[wan_dev] && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev]) {
-				let label = wan_count > 1 ? w.label : 'WAN';
-				push(ports, read_netdev_port(wan_dev, label, 'wan', 'rj45'));
-				seen[wan_dev] = true;
-			}
+			if (type(wan_dev) == 'string' && !seen[wan_dev] && fs.access('/sys/class/net/' + wan_dev + '/carrier') && !switch_cpu_devs[wan_dev])
+				push(wired_wans, { w, dev: wan_dev });
+		}
+		let wan_count = length(wired_wans);
+		for (let item in wired_wans) {
+			if (seen[item.dev])
+				continue;
+			let label = wan_count > 1 ? item.w.label : 'WAN';
+			push(ports, make_wan_port(item.dev, label));
+			seen[item.dev] = true;
 		}
 		if (!length(ports)) {
 			let fallback_wan = strip_vlan(board_cfg?.network?.wan?.device);
 			if (type(fallback_wan) == 'string' && fs.access('/sys/class/net/' + fallback_wan + '/carrier') && !switch_cpu_devs[fallback_wan]) {
-				push(ports, read_netdev_port(fallback_wan, 'WAN', 'wan', 'rj45'));
+				push(ports, make_wan_port(fallback_wan, 'WAN'));
 				seen[fallback_wan] = true;
 			}
 		}
+	}
+	// Ensure physical PON optical port is shown first even in pure bridge mode
+	if (pon_status?.device && !seen[pon_status.device] && fs.access('/sys/class/net/' + pon_status.device + '/carrier')) {
+		unshift(ports, make_wan_port(pon_status.device, 'PON'));
+		seen[pon_status.device] = true;
+		wan_phys_devs[pon_status.device] = true;
 	}
 
 	// 2. DSA / bridge / standalone LAN ports (active br-lan/brif + UCI br-lan + sysfs lan*, board.json fallback)
@@ -860,16 +1089,37 @@ function collect_ports(wans, lan_status, uplink_role) {
 	});
 
 	let max_lan_num = 0;
+	let used_port_labels = {};
 	for (let devname in dsa_lans) {
 		let m = match(devname, /^lan(\d+)$/);
 		let label = m ? ('LAN' + m[1]) : ('LAN (' + devname + ')');
 		if (m && +m[1] > max_lan_num)
 			max_lan_num = +m[1];
+		used_port_labels[uc(label)] = true;
 		push(ports, read_netdev_port(devname, label, 'lan', 'rj45'));
 	}
 
 	// 3. External swconfig switch ports (e.g. switch0 ports 1..5)
 	if (type(board_cfg?.switch) == 'object' && fs.access('/sbin/swconfig')) {
+		let gsw_silk_map = {};
+		let gsw_order_idx = 0;
+		if (fs.access('/etc/config/eth_ports_config_map')) {
+			cfg.foreach('eth_ports_config_map', 'port', (s) => {
+				if (lc(trim('' + (s.type ?? ''))) != 'gsw')
+					return;
+				let sw_name = trim('' + (s.switch ?? ''));
+				let pstr = trim('' + (s.port ?? ''));
+				let silk = trim('' + (s.silk ?? ''));
+				if (!length(sw_name) || !match(pstr, /^\d+$/) || !length(silk))
+					return;
+				gsw_silk_map[sw_name + ':' + (+pstr)] = {
+					silk: silk,
+					mode: lc(trim('' + (s.mode ?? ''))),
+					order: gsw_order_idx++
+				};
+				used_port_labels[uc(silk)] = true;
+			});
+		}
 		for (let sw, swcfg in board_cfg.switch) {
 			let links = read_switch_links(sw);
 			let mask = sfp_masks[sw] ?? 0;
@@ -879,12 +1129,36 @@ function collect_ports(wans, lan_status, uplink_role) {
 					continue;
 				push(sw_ports, p);
 			}
-			sort(sw_ports, (a, b) => (+a.num) - (+b.num));
+			sort(sw_ports, (a, b) => {
+				let sa = gsw_silk_map[sw + ':' + (+a.num)];
+				let sb = gsw_silk_map[sw + ':' + (+b.num)];
+				if (sa && sb)
+					return sa.order - sb.order;
+				if (sa && !sb)
+					return -1;
+				if (!sa && sb)
+					return 1;
+				return (+a.num) - (+b.num);
+			});
 			for (let p in sw_ports) {
 				let pnum = +p.num;
 				let is_sfp = (mask & (1 << pnum)) != 0;
-				let role = p.role == 'wan' ? 'wan' : 'lan';
-				let label = is_sfp ? 'SFP+' : (role == 'wan' ? 'WAN' : ('LAN' + (++max_lan_num)));
+				let sm = gsw_silk_map[sw + ':' + pnum];
+				let role = (sm && (sm.mode == 'wan' || sm.mode == 'lan')) ? sm.mode : (p.role == 'wan' ? 'wan' : 'lan');
+				let label;
+				if (is_sfp) {
+					label = 'SFP+';
+				} else if (sm) {
+					label = sm.silk;
+				} else if (role == 'wan') {
+					label = 'WAN';
+				} else {
+					max_lan_num++;
+					while (used_port_labels['LAN' + max_lan_num])
+						max_lan_num++;
+					label = 'LAN' + max_lan_num;
+					used_port_labels[label] = true;
+				}
 				let st = links[pnum] ?? { up: false, speed: null, duplex: null };
 				push(ports, {
 					name: sw + ':p' + pnum,
@@ -902,75 +1176,243 @@ function collect_ports(wans, lan_status, uplink_role) {
 	return ports;
 }
 
-let ports = collect_ports(wan_info.wans, lan, wan_info.role);
+let pon_status = collect_pon_status(now, self_pid);
+let ports = collect_ports(wan_info.wans, lan, wan_info.role, pon_status);
 
 function collect_usb_ports() {
+	let has_cellular_wan = false;
+	cfg.foreach('network', 'interface', (s) => {
+		let iname = lc(trim('' + (s['.name'] ?? '')));
+		let pr = lc(trim('' + (s.proto ?? '')));
+		let dev = lc(trim('' + (s.device ?? s.ifname ?? '')));
+		if (pr == 'wwan' || pr == 'qmi' || pr == 'mbim' || pr == 'ncm' || pr == 'modemmanager' || pr == '3g' || pr == 'gobinet' ||
+		    match(iname, /^(wwan|4g|5g|lte|modem)/) || match(dev, /^(usb4g|wwan|rmnet|qmi|ccmni)/))
+			has_cellular_wan = true;
+	});
+	if (!has_cellular_wan) {
+		let bcfg = parse(fs.readfile('/etc/board.json'));
+		if (type(bcfg?.network?.wwan) == 'object')
+			has_cellular_wan = true;
+	}
+
+	let usb_ctrl_key = (hub_path, hub_name) => {
+		let link = fs.readlink(hub_path);
+		if (type(link) == 'string' && length(link)) {
+			let parts = split(link, '/');
+			if (length(parts) >= 2) {
+				pop(parts);
+				return join('/', parts);
+			}
+		}
+		return hub_name;
+	};
+
+	let usb_is_cellular_modem = (dev_path, dev_name) => {
+		for (let ipath in (fs.glob(dev_path + '/' + dev_name + ':*') ?? [])) {
+			let drv = fs.readlink(ipath + '/driver');
+			if (type(drv) == 'string' && length(drv)) {
+				let dparts = split(drv, '/');
+				let dname = lc(dparts[length(dparts) - 1] ?? '');
+				if (dname == 'option' || dname == 'qmi_wwan' || dname == 'cdc_mbim' || dname == 'cdc_ncm' ||
+				    dname == 'huawei_cdc_ncm' || dname == 'qcserial' || dname == 'gobinet' || dname == 'sierra')
+					return true;
+			}
+			for (let np in (fs.glob(ipath + '/net/*') ?? [])) {
+				let nparts = split(np, '/');
+				let nname = nparts[length(nparts) - 1] ?? '';
+				if (match(nname, /^(wwan|rmnet|qmi|ccmni|usb4g)/))
+					return true;
+			}
+		}
+		return false;
+	};
+
 	let hubs = [];
-	let attached = [];
-	for (let p in (fs.glob('/sys/bus/usb/devices/*') ?? [])) {
+	let bus_to_ctrl = {};
+	let virtual_buses = {};
+	let has_any_ehci = false;
+	let raw_attached = [];
+	let fixed_on_bus = {};
+	let fixed_on_bus_port = {};
+
+	let entries = fs.glob('/sys/bus/usb/devices/*') ?? [];
+	// Pass 1: discover real root hubs first so virtual buses (vhci_hcd / dummy_hcd) are excluded
+	for (let p in entries) {
 		let name = split(p, '/')[5];
-		if (!name || index(name, ':') >= 0)
+		if (!name || index(name, ':') >= 0 || !match(name, /^usb\d+$/))
 			continue;
 		let cls = read_str(p + '/bDeviceClass');
 		if (!cls)
 			continue;
-		let spd = num(p + '/speed');
-		if (match(name, /^usb\d+$/)) {
-			let mc = num(p + '/maxchild') ?? 1;
-			push(hubs, { name, bus: +substr(name, 3), speed: spd ?? 480, maxchild: mc > 0 ? mc : 1 });
-		} else if (match(name, /^\d+-\d+(\.\d+)*$/)) {
-			// Skip intermediate hubs when reporting attached peripherals
-			if (cls == '09')
-				continue;
-			let parts = split(name, '-');
-			let bus = +parts[0];
-			let port_num = +(split(parts[1], '.')[0]);
-			let prod = read_str(p + '/product');
-			let mfg = read_str(p + '/manufacturer');
-			let label = prod ? (mfg && index(lc(prod), lc(mfg)) < 0 ? (mfg + ' ' + prod) : prod) : (mfg ?? ('USB 设备 ' + name));
-			push(attached, {
-				name,
-				bus,
-				port_num,
-				speed: spd ?? 480,
-				product: label
-			});
+		let bus = +substr(name, 3);
+		let link = lc(fs.readlink(p) ?? '');
+		let prod = lc(read_str(p + '/product') ?? '');
+		let mfg = lc(read_str(p + '/manufacturer') ?? '');
+		if (index(link, 'vhci_hcd') >= 0 || index(link, 'dummy_hcd') >= 0 ||
+		    index(mfg, 'vhci_hcd') >= 0 || index(mfg, 'dummy_hcd') >= 0 ||
+		    index(prod, 'virtual host controller') >= 0) {
+			virtual_buses[bus] = true;
+			continue;
 		}
+		let spd = num(p + '/speed') ?? 480;
+		let mc = num(p + '/maxchild') ?? 1;
+		let ckey = usb_ctrl_key(p, name);
+		let is_ehci = index(mfg, 'ehci') >= 0 || index(prod, 'ehci') >= 0 || index(link, 'ehci') >= 0;
+		let is_ohci_uhci = (spd <= 12) && (index(mfg, 'ohci') >= 0 || index(mfg, 'uhci') >= 0 ||
+			index(prod, 'ohci') >= 0 || index(prod, 'uhci') >= 0 ||
+			index(link, 'ohci') >= 0 || index(link, 'uhci') >= 0);
+		if (is_ehci)
+			has_any_ehci = true;
+		bus_to_ctrl[bus] = ckey;
+		push(hubs, { name, bus, ctrl_key: ckey, speed: spd, maxchild: mc > 0 ? mc : 1, is_ohci_uhci: is_ohci_uhci });
 	}
 	if (!length(hubs))
 		return [];
 
-	// Pair xHCI companion USB 2.0 + USB 3.x root hubs that share physical receptacles
-	let max_usb3 = 0, max_usb2 = 0, has_usb3 = false;
+	// Pass 2: discover attached external peripherals
+	for (let p in entries) {
+		let name = split(p, '/')[5];
+		if (!name || index(name, ':') >= 0 || !match(name, /^\d+-\d+(\.\d+)*$/))
+			continue;
+		let cls = read_str(p + '/bDeviceClass');
+		if (!cls || cls == '09')
+			continue;
+		let parts = split(name, '-');
+		let bus = +parts[0];
+		if (virtual_buses[bus])
+			continue;
+		let port_num = +(split(parts[1], '.')[0]);
+		let spd = num(p + '/speed');
+		let rem = lc(trim(read_str(p + '/removable') ?? ''));
+		let is_cell = usb_is_cellular_modem(p, name);
+		// Skip onboard soldered/internal cellular modems (#80, #91) without hiding external USB
+		// peripherals on xHCI root hubs that report removable=fixed (#104).
+		if (is_cell && (rem == 'fixed' || (rem != 'removable' && has_cellular_wan))) {
+			fixed_on_bus[bus] = true;
+			fixed_on_bus_port[bus + ':' + port_num] = true;
+			continue;
+		}
+		let prod = read_str(p + '/product');
+		let mfg = read_str(p + '/manufacturer');
+		let label = prod ? (mfg && index(lc(prod), lc(mfg)) < 0 ? (mfg + ' ' + prod) : prod) : (mfg ?? ('USB 设备 ' + name));
+		push(raw_attached, {
+			name,
+			bus,
+			port_num,
+			speed: spd ?? 480,
+			product: label
+		});
+	}
+
+	// Group companion USB 2.0 + USB 3.x root hubs ONLY when they share the same physical controller
+	let ctrl_order = [];
+	let ctrl_map = {};
 	for (let h in hubs) {
+		let g = ctrl_map[h.ctrl_key];
+		if (!g) {
+			g = { ctrl_key: h.ctrl_key, max_usb3: 0, max_usb2: 0, has_usb3: false, buses: [], has_fixed: false, is_ohci_uhci: h.is_ohci_uhci };
+			ctrl_map[h.ctrl_key] = g;
+			push(ctrl_order, g);
+		}
+		push(g.buses, h.bus);
+		if (!h.is_ohci_uhci)
+			g.is_ohci_uhci = false;
+		if (fixed_on_bus[h.bus])
+			g.has_fixed = true;
 		if (h.speed >= 5000) {
-			has_usb3 = true;
-			if (h.maxchild > max_usb3) max_usb3 = h.maxchild;
+			g.has_usb3 = true;
+			if (h.maxchild > g.max_usb3) g.max_usb3 = h.maxchild;
 		} else {
-			if (h.maxchild > max_usb2) max_usb2 = h.maxchild;
+			if (h.maxchild > g.max_usb2) g.max_usb2 = h.maxchild;
 		}
 	}
-	let slot_count = max_usb3 > 0 ? max_usb3 : max_usb2;
-	if (slot_count < length(attached))
-		slot_count = length(attached);
-	if (slot_count > 4)
-		slot_count = 4;
 
-	let result = [];
-	for (let i = 1; i <= slot_count; i++) {
-		let dev_found = null;
+	let attached = [];
+	let ctrl_has_attached = {};
+	for (let a in raw_attached) {
+		a.ctrl_key = bus_to_ctrl[a.bus] ?? ('bus' + a.bus);
+		ctrl_has_attached[a.ctrl_key] = true;
+		push(attached, a);
+	}
+
+	// Exclude:
+	// 1. Empty 12Mbps OHCI/UHCI companion controllers when EHCI controllers are present (#91)
+	// 2. Internal-only USB2 single-port controllers dedicated to an onboard cellular module (#80, #91)
+	let active_ctrls = [];
+	for (let g in ctrl_order) {
+		if (has_any_ehci && g.is_ohci_uhci && !ctrl_has_attached[g.ctrl_key])
+			continue;
+		if (!g.has_usb3 && g.max_usb2 == 1 && g.has_fixed && !ctrl_has_attached[g.ctrl_key] && length(ctrl_order) > 1)
+			continue;
+		push(active_ctrls, g);
+	}
+	if (!length(active_ctrls))
+		active_ctrls = ctrl_order;
+
+	let raw_slots = [];
+	for (let g in active_ctrls) {
+		// When a single xHCI controller exposes fewer SS ports than HS ports (e.g. max_usb3=1,
+		// max_usb2=2 on single-jack boards #92), size idle slots by max_usb3 and still expand
+		// automatically below if any real peripheral is attached at a higher port_num.
+		let sc = g.max_usb3 > 0 ? g.max_usb3 : g.max_usb2;
 		for (let a in attached) {
-			if (a.port_num == i) {
-				dev_found = a;
-				break;
-			}
+			if (a.ctrl_key == g.ctrl_key && a.port_num > sc)
+				sc = a.port_num;
 		}
-		if (!dev_found && slot_count == 1 && length(attached) > 0)
-			dev_found = attached[0];
-		let gen_label = has_usb3 ? 'USB 3.0' : 'USB 2.0';
+		for (let i = 1; i <= sc; i++) {
+			let slot_usb3 = (i <= g.max_usb3);
+			let dev_found = null;
+			for (let a in attached) {
+				if (a.ctrl_key == g.ctrl_key && a.port_num == i) {
+					dev_found = a;
+					break;
+				}
+			}
+			// Skip extra USB2-only port occupied solely by a fixed onboard module when other slots exist
+			if (!dev_found && !slot_usb3 && sc > 1) {
+				let is_fixed_slot = false;
+				for (let b in g.buses) {
+					if (fixed_on_bus_port[b + ':' + i]) {
+						is_fixed_slot = true;
+						break;
+					}
+				}
+				if (is_fixed_slot)
+					continue;
+			}
+			push(raw_slots, {
+				has_usb3: slot_usb3,
+				dev: dev_found
+			});
+		}
+	}
+
+	if (length(raw_slots) > 4) {
+		let picked = [];
+		for (let s in raw_slots) {
+			if (s.dev != null && length(picked) < 4)
+				push(picked, s);
+		}
+		for (let s in raw_slots) {
+			if (s.dev == null && s.has_usb3 && length(picked) < 4)
+				push(picked, s);
+		}
+		for (let s in raw_slots) {
+			if (s.dev == null && !s.has_usb3 && length(picked) < 4)
+				push(picked, s);
+		}
+		raw_slots = picked;
+	}
+
+	let total_slots = length(raw_slots);
+	let result = [];
+	for (let idx = 0; idx < total_slots; idx++) {
+		let s = raw_slots[idx];
+		let dev_found = s.dev;
+		let gen_label = s.has_usb3 ? 'USB 3.0' : 'USB 2.0';
 		push(result, {
-			name: 'usb' + i,
-			label: slot_count == 1 ? gen_label : ('USB ' + i),
+			name: 'usb' + (idx + 1),
+			label: total_slots == 1 ? gen_label : ('USB ' + (idx + 1)),
 			role: 'usb',
 			media: 'usb',
 			up: dev_found != null,
@@ -984,10 +1426,13 @@ function collect_usb_ports() {
 
 let usb_ports = collect_usb_ports();
 
-// Detect nlbwmon accounting cycle label
+// Detect nlbwmon accounting cycle label & raw interval for period-safe fallback
 let nlbw_period = '本期';
+let nlbw_interval_raw = '';
 cfg.foreach('nlbwmon', 'nlbwmon', (s) => {
 	let iv = trim('' + (s.database_interval ?? ''));
+	if (length(iv))
+		nlbw_interval_raw = iv;
 	if (iv == '1' || match(iv, /^(\d+-\d+-\d+\/1m|\d+)$/))
 		nlbw_period = '本月';
 	else if (iv == '1d')
@@ -1214,6 +1659,55 @@ if (!accounting_available && (
 		if (rx7 > 0 || tx7 > 0)
 			totals[mac] = { rx: rx7, tx: tx7 };
 	}
+} else if (accounting_available) {
+	// Per-MAC period-safe fallback: only sum daily ledger days that belong to the active nlbwmon
+	// accounting period so cross-month (e.g. 1st of month) or 1d cycles never pull prior-period bytes.
+	let cycle_start = null;
+	let iv = nlbw_interval_raw;
+	if (iv == '1d') {
+		cycle_start = today_key;
+	} else if (iv == '' || iv == '1' || match(iv, /^\d+-\d+-0?1\/1m$/)) {
+		cycle_start = substr(today_key, 0, 8) + '01';
+	} else {
+		let bm = match(iv, /^([1-9]|[12][0-9]|3[01])$/) ?? match(iv, /^\d+-\d+-0?([1-9]|[12][0-9]|3[01])\/1m$/);
+		if (bm) {
+			let bday = +bm[1];
+			let lt_now = localtime(now);
+			if (lt_now.mday >= bday) {
+				cycle_start = sprintf('%04d-%02d-%02d', lt_now.year, lt_now.mon, bday);
+			} else {
+				let py = lt_now.mon == 1 ? (lt_now.year - 1) : lt_now.year;
+				let pm = lt_now.mon == 1 ? 12 : (lt_now.mon - 1);
+				cycle_start = sprintf('%04d-%02d-%02d', py, pm, bday);
+			}
+		}
+	}
+
+	for (let mac, series in daily_by_mac) {
+		let cur_rx = totals[mac]?.rx ?? 0;
+		let cur_tx = totals[mac]?.tx ?? 0;
+		if (cycle_start == null) {
+			// Unknown custom period start (e.g. 14d or negative month-end day):
+			// only fall back to today's bytes when nlbwmon missed this client (0 bytes), never bleeding prior days.
+			if (cur_rx > 0 || cur_tx > 0)
+				continue;
+			let t0 = today_totals[mac];
+			let trx = t0?.rx ?? 0;
+			let ttx = t0?.tx ?? 0;
+			if (trx > 0 || ttx > 0)
+				totals[mac] = { rx: trx, tx: ttx };
+		} else {
+			let rx_p = 0, tx_p = 0;
+			for (let i = 0; i < length(daily_dates); i++) {
+				if (daily_dates[i] >= cycle_start && series[i]) {
+					rx_p += (+series[i][0] || 0);
+					tx_p += (+series[i][1] || 0);
+				}
+			}
+			if (rx_p > cur_rx || tx_p > cur_tx)
+				totals[mac] = { rx: rx_p > cur_rx ? rx_p : cur_rx, tx: tx_p > cur_tx ? tx_p : cur_tx };
+		}
+	}
 }
 
 let wans_out = [];
@@ -1221,6 +1715,9 @@ for (let w in wan_info.wans) {
 	let wlat = (cache_valid && cache.wan_latencies?.[w.name]?.ip == w.gateway)
 		? cache.wan_latencies[w.name].ms
 		: ((cache_valid && w.name == iface && cache.gateway_latency_ip == w.gateway) ? cache.gateway_latency_ms : null);
+	let wlat_miss = (cache_valid && cache.wan_latencies?.[w.name]?.ip == w.gateway)
+		? (cache.wan_latencies[w.name].miss ?? 0)
+		: null;
 	let wrate = cache_valid ? (cache.wan_rates?.[w.name] ?? null) : null;
 	let wnat = match_wan_nat(raw_nat, w, stun_host);
 	push(wans_out, {
@@ -1237,6 +1734,7 @@ for (let w in wan_info.wans) {
 		ip: w.ip,
 		gateway: w.gateway,
 		gateway_latency_ms: wlat,
+		gateway_latency_miss: wlat_miss,
 		dns: w.dns,
 		ipv6: w.ipv6,
 		ipv6_addr: w.ipv6_addr,
@@ -1317,8 +1815,10 @@ let response = {
 	temperatures: {
 		cpu: cpu_temp,
 		wifi: wifi_temp,
+		pon: pon_status?.temperature ?? null,
 		wifi_details: wifi_temps
 	},
+	pon: pon_status,
 	features,
 	connections: {
 		count: num('/proc/sys/net/netfilter/nf_conntrack_count'),

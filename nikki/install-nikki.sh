@@ -18,9 +18,9 @@
 #
 set -euo pipefail
 
-NIKKI_VERSION="${NIKKI_VERSION:-v0.1.0-r52}"
-NIKKI_IPK_NAME="luci-app-nikki-concord-0.1.0-r52_aarch64_cortex-a53.ipk"
-NIKKI_IPK_SHA256="${NIKKI_IPK_SHA256:-3feca92408c093bd77242f0d6e92a30c27649065d139b70f4ca15436aa7876ed}"
+NIKKI_VERSION="${NIKKI_VERSION:-v0.1.0-r54}"
+NIKKI_IPK_NAME="luci-app-nikki-concord-0.1.0-r54_aarch64_cortex-a53.ipk"
+NIKKI_IPK_SHA256="${NIKKI_IPK_SHA256:-516676c39d9479a79dab1aa566950137b6e38279b2d1ba95d3a8dc71658dfcde}"
 
 OPENONU_ROOT="${1:-.}"
 
