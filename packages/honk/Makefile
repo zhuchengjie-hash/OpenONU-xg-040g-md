@@ -10,7 +10,10 @@
 # package satisfies the +vmlinux-btf dependency of the upstream packaging.
 #
 # Init script, UCI configuration and default config are taken unchanged
-# from the daeuniverse/openwrt-packages honk package.
+# from the daeuniverse/openwrt-packages honk package. A hotplug script
+# (95-honk-wan-up) is added on top: it restarts honk when a WAN interface
+# comes up, covering the cold-boot race (honk START=99 starts before the
+# wireless-relay WAN is associated) and USB adapter replug recovery.
 #
 
 PKG_DIR:=$(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
@@ -62,6 +65,10 @@ define Package/honk/description
  doona dashboard) as /usr/bin/honk-core together with the daeuniverse procd
  init script and default configuration. The service does not start at boot
  by default; enable it under Services -> honk after adding nodes and rules.
+ When boot autostart is on, a hotplug script restarts honk as soon as the
+ WAN interface is actually up (default route present), so cold boots and
+ USB adapter replugs recover without manual intervention; the default
+ config.dae also retries the subscription hourly as a fallback.
 endef
 
 define Build/Compile
@@ -87,6 +94,8 @@ define Package/honk/install
 	fi
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_DIR)/files/honk.init $(1)/etc/init.d/honk
+	$(INSTALL_DIR) $(1)/etc/hotplug.d/iface
+	$(INSTALL_BIN) $(PKG_DIR)/files/honk-wan-up.hotplug $(1)/etc/hotplug.d/iface/95-honk-wan-up
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) $(PKG_DIR)/files/honk.config $(1)/etc/config/honk
 	$(INSTALL_DIR) $(1)/etc/uci-defaults

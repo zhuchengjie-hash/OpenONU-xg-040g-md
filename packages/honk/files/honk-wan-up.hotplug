@@ -1,0 +1,13 @@
+#!/bin/sh
+# 95-honk-wan-up: WAN(含无线中继 wwan)上线后自动重启 honk
+# 背景: honk START=99 早于 wwan 上线, 订阅首取失败后靠 interval 重试
+[ "$ACTION" = "ifup" ] || exit 0
+[ "$(uci -q get honk.config.enabled)" = "1" ] || exit 0
+(
+    sleep 5
+    ip route show default 2>/dev/null | grep -q . || exit 0
+    flock -n /var/run/honk-wan-up.lock 2>/dev/null || exit 0
+    logger -t honk-wan-up "WAN up detected, restarting honk"
+    /etc/init.d/honk restart
+) &
+exit 0

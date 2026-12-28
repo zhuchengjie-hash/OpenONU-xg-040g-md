@@ -2,7 +2,9 @@
 subscription {
     sub: '订阅链接' {
         ua: 'clash.meta/1.19.30'
-        interval: 0s
+        # 非零间隔兜底: 首次拉取失败(如冷启动时 WAN 未就绪)后按此间隔自动重试;
+        # 0s 表示永不重试, 冷启动竞态下会停留在 0 节点直到手动重启
+        interval: 3600s
         cache: false
         route: direct
     }

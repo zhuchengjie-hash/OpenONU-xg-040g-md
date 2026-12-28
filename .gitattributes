@@ -2,3 +2,5 @@
 # hotplug scripts need LF endings (CRLF breaks busybox ash) and
 # the exec bit is tracked via git update-index --chmod=+x.
 overlay/etc/hotplug.d/** text eol=lf
+packages/honk/files/*.hotplug text eol=lf
+packages/honk/files/*.dae text eol=lf
