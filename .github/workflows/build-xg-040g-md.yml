@@ -64,7 +64,7 @@ jobs:
       - name: Checkout this repository (custom packages & scripts)
         uses: actions/checkout@v6
 
-      - name: Clone upstream OpenONU (default: latest main)
+      - name: "Clone upstream OpenONU (default: latest main)"
         run: |
           # 2026-12-24 decision: base auto-follows upstream main again --
           # the user prefers taking upstream fixes immediately over strict
