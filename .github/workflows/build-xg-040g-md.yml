@@ -4,7 +4,8 @@ name: Build nokia_xg-040g-md-ubi OpenONU Firmware
 # 基于上游 OpenONU/OpenONU 的官方构建流程，附加三个自定义插件：
 #   - luci-app-harbor-file  (文件管理,  destan19)
 #   - honk + luci-app-honk  (eBPF 代理, daeuniverse, 官方预编译二进制)
-#   - nikki-concord         (Concord 内核 + Zashboard, user-7392, release ipk)
+#   - nikki-concord         (Concord 内核 + Zashboard, user-7392, 官方 release
+#                             apk 固化为 apk 注册包 packages/luci-app-nikki-concord)
 #
 # 触发: Actions 页面 -> Run workflow（手动；上游 base 默认跟随最新 main）
 # 产物: nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb (+ initramfs recovery)
@@ -126,14 +127,17 @@ jobs:
             echo "ERROR: hostapd btwt build-fix patch missing"; exit 1; }
           ls openonu/package/network/services/hostapd/patches/ | tail -3
 
-      - name: Merge nikki-concord release payload into files/ overlay
+      - name: Pre-seed nikkic GeoIP MMDB into files/ overlay
         run: |
+          # The luci-app-nikki-concord plugin is a buildroot package now
+          # (packages/luci-app-nikki-concord, official release apk), so the
+          # firmware ships it apk-registered (R19 field problem 2: the old
+          # files/-overlay merge left the apk database unaware of it). The
+          # Zashboard autofill snippet is injected by that package's install
+          # step (src/inject_autofill.py), verified inside the package recipe.
+          # This script keeps only the Country.mmdb pre-seed (deadlock fix).
           chmod +x nikki/install-nikki.sh
           ./nikki/install-nikki.sh openonu
-          # Hard check: the Zashboard entry page must carry the backend
-          # autofill snippet (fixed API secret sync, user request 2026-12-21).
-          grep -q "nikkic-backend-autofill" openonu/files/usr/share/nikkic/dashboard/index.html || {
-            echo "ERROR: zashboard backend autofill missing from bundled index.html"; exit 1; }
 
       - name: Apply local overlay (timezone, NTP, first-boot defaults)
         run: |
@@ -263,7 +267,7 @@ jobs:
               echo "--- .config usb-wifi / autoreboot lines ---"
               grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-compat)" .config || echo "(none)"
               echo "--- .config custom package lines ---"
-              grep -E "^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-theme-maofan|maofan-|luci-lib-daeuniverse)" .config || echo "(none)"
+              grep -E "^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-app-nikki-concord|luci-theme-maofan|maofan-|luci-lib-daeuniverse)" .config || echo "(none)"
               exit 1
             }
           }
@@ -278,6 +282,8 @@ jobs:
           assert '^CONFIG_PACKAGE_luci-app-harbor-file=y$'
           assert '^CONFIG_PACKAGE_honk=y$'
           assert '^CONFIG_PACKAGE_luci-app-honk=y$'
+          # nikki-concord as an apk-registered buildroot package (R19 problem 2)
+          assert '^CONFIG_PACKAGE_luci-app-nikki-concord=y$'
           assert '^CONFIG_PACKAGE_luci-theme-maofan=y$'
           assert '^CONFIG_PACKAGE_maofan-data=y$'
           assert '^CONFIG_PACKAGE_luci-app-maofan=y$'
@@ -301,7 +307,7 @@ jobs:
           echo "=== Verified device profile ==="
           grep "^CONFIG_TARGET_DEVICE_airoha_${SUBTARGET}_DEVICE_.*=y$" .config || true
           echo "=== Verified custom packages ==="
-          grep -E '^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-lib-daeuniverse|vmlinux-btf-builtin|kmod-tun|v2ray-geoip|v2ray-geosite|luci-compat)=' .config || true
+          grep -E '^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-app-nikki-concord|luci-lib-daeuniverse|vmlinux-btf-builtin|kmod-tun|v2ray-geoip|v2ray-geosite|luci-compat)=' .config || true
           echo "=== Key options ==="
           grep -E '^(CONFIG_LINUX_7_4|CONFIG_BPF_TOOLCHAIN|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_dae=|CONFIG_PACKAGE_samba4-server=|CONFIG_PACKAGE_tailscale=)' .config || true
 
@@ -381,7 +387,7 @@ jobs:
           - **Extra packages**:
           - `luci-app-harbor-file` — 文件管理 (destan19)
           - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
-          - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 release ipk)
+          - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 官方 release apk，已固化为 apk 注册包，开箱即用)
           - `luci-app-autoreboot` — 定时重启 (vendored package, Chinese UI embedded)
           - **USB WiFi dongle drivers (kernel mainline)**:
           - 8811CU/8821CU → `kmod-rtw88-8821cu`
