@@ -160,43 +160,55 @@ jobs:
           grep -q "wwan-bind" openonu/files/etc/hotplug.d/ieee80211/40-wwan-bind || {
             echo "ERROR: 40-wwan-bind content looks wrong"; exit 1; }
 
-      - name: Normalize kernel version string (7.4-rc6 -> 7.4.0)
+      - name: "Normalize kernel version string (upstream 7.4 -> 7.4.0)"
         working-directory: openonu
         run: |
-          # OpenONU builds a two-component uname ("7.4-rc6": KERNELRELEASE is
-          # force-set from LINUX_VERSION = KERNEL_PATCHVER + "-rc6"). Tools
-          # like honk-core/aya parse uname as X.Y.Z and die with "cannot
-          # determine kernel version". Normalize to a standard "7.4.0":
-          # KERNELRELEASE, vermagic, /lib/modules dir and kmod dep versions
-          # all derive from LINUX_VERSION, so one line fixes them all.
-          sed -i 's|^LINUX_VERSION-7.4 = -rc6$|LINUX_VERSION-7.4 = .0|' \
+          # OpenONU builds a two-component uname: include/kernel-version.mk
+          # sets LINUX_VERSION = KERNEL_PATCHVER + $(strip $(LINUX_VERSION-$(KERNEL_PATCHVER))).
+          # Since 2026-12-28 upstream ships the 7.4 FINAL release with an EMPTY
+          # suffix (LINUX_VERSION-7.4 = ; official linux-7.4.tar.xz, hash keyed
+          # LINUX_KERNEL_HASH-7.4) -> uname would be "7.4". Tools like
+          # honk-core/aya parse uname as X.Y.Z and die with "cannot determine
+          # kernel version". Normalize to a standard "7.4.0": KERNELRELEASE,
+          # vermagic, /lib/modules dir and kmod dep versions all derive from
+          # LINUX_VERSION, so one line fixes them all.
+          sed -i 's|^LINUX_VERSION-7.4 = *$|LINUX_VERSION-7.4 = .0|' \
             target/linux/generic/kernel-7.4
-          # kernel.org has no linux-7.4.0 release yet (7.4 is still at rc6):
-          # pre-seed dl/ with the rc6 source re-packed under the expected
-          # name and top-level directory, then pin its hash.
-          # Primary source is codeload.github.com (git.kernel.org snapshots
-          # are intermittently blocked by the Anubis anti-bot proxy and
-          # killed run #12); kernel.org is kept as a fallback.
+          # kernel.org names the 7.4.0 final tarball "linux-7.4.tar.xz", so
+          # with suffix ".0" the buildroot would look for a nonexistent
+          # linux-7.4.0.tar.xz: pre-seed dl/ with the official v7.4 source
+          # re-packed under the expected name and top-level directory, then
+          # pin its hash. Primary source is the official kernel.org CDN
+          # artifact (sha256 59e4a449...); codeload.github.com v7.4 tag is
+          # the fallback (git.kernel.org snapshots are intermittently blocked
+          # by the Anubis anti-bot proxy and killed run #12).
           mkdir -p dl
           curl -fSL --retry 3 --connect-timeout 30 \
-            -o /tmp/linux-7.4-rc6.tar.gz \
-            "https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v7.4-rc6" \
+            -o /tmp/linux-7.4.tar.xz \
+            "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz" \
           || curl -fSL --retry 3 --connect-timeout 30 \
-            -o /tmp/linux-7.4-rc6.tar.gz \
-            "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/snapshot/linux-7.4-rc6.tar.gz"
+            -o /tmp/linux-7.4.tar.xz \
+            "https://codeload.github.com/torvalds/linux/tar.gz/refs/tags/v7.4" \
+          || curl -fSL --retry 3 --connect-timeout 30 \
+            -o /tmp/linux-7.4.tar.xz \
+            "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/snapshot/linux-7.4.tar.gz"
           mkdir -p /tmp/krepack
-          tar xzf /tmp/linux-7.4-rc6.tar.gz -C /tmp/krepack
+          if tar tzf /tmp/linux-7.4.tar.xz >/dev/null 2>&1; then
+            tar xzf /tmp/linux-7.4.tar.xz -C /tmp/krepack
+          else
+            tar xJf /tmp/linux-7.4.tar.xz -C /tmp/krepack
+          fi
           mv /tmp/krepack/linux-* /tmp/krepack/linux-7.4.0
           tar -C /tmp/krepack -c -I 'xz -T0 -1' -f dl/linux-7.4.0.tar.xz linux-7.4.0
           NEW_HASH=$(sha256sum dl/linux-7.4.0.tar.xz | cut -d' ' -f1)
-          sed -i "s|^LINUX_KERNEL_HASH-7.4-rc6 = .*|LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH|" \
+          sed -i "s|^LINUX_KERNEL_HASH-7.4 = .*|LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH|" \
             target/linux/generic/kernel-7.4
           echo "=== kernel-7.4 after normalization ==="
           cat target/linux/generic/kernel-7.4
           ls -lh dl/linux-7.4.0.tar.xz
           grep -q '^LINUX_VERSION-7.4 = .0$' target/linux/generic/kernel-7.4
           grep -q "^LINUX_KERNEL_HASH-7.4.0 = $NEW_HASH$" target/linux/generic/kernel-7.4
-          rm -rf /tmp/krepack /tmp/linux-7.4-rc6.tar.gz
+          rm -rf /tmp/krepack /tmp/linux-7.4.tar.xz
 
       - name: Update, patch, and install feeds
         working-directory: openonu
