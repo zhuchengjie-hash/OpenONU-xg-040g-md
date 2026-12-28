@@ -265,7 +265,7 @@ jobs:
               echo "--- .config device/target lines ---"
               grep -E "^CONFIG_TARGET|^CONFIG_LINUX_7" .config || echo "(none)"
               echo "--- .config usb-wifi / autoreboot lines ---"
-              grep -E "^CONFIG_PACKAGE_(kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-compat)" .config || echo "(none)"
+              grep -E "^CONFIG_PACKAGE_(kmod-rtl88|kmod-rtw88|kmod-mt7|kmod-mt76|luci-app-autoreboot|luci-compat)" .config || echo "(none)"
               echo "--- .config custom package lines ---"
               grep -E "^CONFIG_PACKAGE_(luci-app-harbor-file|honk|luci-app-honk|luci-app-nikki-concord|luci-theme-maofan|maofan-|luci-lib-daeuniverse)" .config || echo "(none)"
               exit 1
@@ -288,10 +288,12 @@ jobs:
           assert '^CONFIG_PACKAGE_maofan-data=y$'
           assert '^CONFIG_PACKAGE_luci-app-maofan=y$'
           assert '^CONFIG_PACKAGE_maofan-stun=y$'
-          # USB WiFi dongle drivers (kernel mainline rtw88 / mt76)
-          assert '^CONFIG_PACKAGE_kmod-rtw88-8821cu=y$'
-          assert '^CONFIG_PACKAGE_kmod-rtw88-8812au=y$'
-          assert '^CONFIG_PACKAGE_kmod-rtw88-8814au=y$'
+          # USB WiFi dongle drivers: Realtek = lwfinger/rtw88 backport
+          # (packages/rtl88-usb, declares 1 STA + 1 AP same-channel
+          # interface combinations -> STA+AP coexistence), MTK = tree mt76
+          assert '^CONFIG_PACKAGE_kmod-rtl8821cu=y$'
+          assert '^CONFIG_PACKAGE_kmod-rtl8812au=y$'
+          assert '^CONFIG_PACKAGE_kmod-rtl8814au=y$'
           # MT7921AU (kmod-mt7921u) dropped in R12: its data plane is broken
           # on 7.4-rc6 x Airoha xhci-mtk (probe OK, any traffic -> USB reset).
           # Keep MT7612U as the only mt76 USB driver.
@@ -389,10 +391,10 @@ jobs:
           - `honk` + `luci-app-honk` — eBPF 透明代理 (daeuniverse 官方预编译二进制)
           - `nikki-concord` — Concord 内核 + Zashboard 面板 (user-7392 官方 release apk，已固化为 apk 注册包，开箱即用)
           - `luci-app-autoreboot` — 定时重启 (vendored package, Chinese UI embedded)
-          - **USB WiFi dongle drivers (kernel mainline)**:
-          - 8811CU/8821CU → `kmod-rtw88-8821cu`
-          - RTL8812AU → `kmod-rtw88-8812au`
-          - RTL8814AU → `kmod-rtw88-8814au`
+          - **USB WiFi dongle drivers** (借鉴 XG040GMD-plus，仅 USB WiFi 部分)：
+          - Realtek USB = lwfinger/rtw88 backport（`kmod-rtl8821cu`/`rtl8812au`/`rtl8814au`）——
+            声明 1 STA + 1 AP 同信道组合，**USB 卡 STA+AP 共存**（树内 rtw88 不支持并发）
+          - 8811CU/8821CU → `kmod-rtl8821cu`；RTL8812AU → `kmod-rtl8812au`；RTL8814AU → `kmod-rtl8814au`
           - MT7612U → `kmod-mt76x2u`
           - (MT7921AU 驱动已自 R12 移除：7.4-rc6 × Airoha USB 平台数据面不可用)
           - **R12 新增**: 通用 wwan/wwan6 自动绑定 (40-wwan-bind hotplug)——
