@@ -400,6 +400,9 @@ jobs:
           - **USB WiFi dongle drivers** (借鉴 XG040GMD-plus，仅 USB WiFi 部分)：
           - Realtek USB = lwfinger/rtw88 backport（`kmod-rtl8821cu`/`rtl8812au`/`rtl8814au`）——
             声明 1 STA + 1 AP 同信道组合，**USB 卡 STA+AP 共存**（树内 rtw88 不支持并发）
+          - **R22 修复**: 8814AU STA+AP 时刷 `rsvd page over size: 9`（驱动预留页池 8 页
+            放不下 AP beacon 模板，每 6s 重试）→ patch 将 `.rsvd_drv_pg_num` 8→16
+            （对齐 Realtek 8822C 参考值），beacon 模板正常下发固件，日志刷屏消除
           - 8811CU/8821CU → `kmod-rtl8821cu`；RTL8812AU → `kmod-rtl8812au`；RTL8814AU → `kmod-rtl8814au`
           - MT7612U → `kmod-mt76x2u`
           - MT7921AU → `kmod-mt7921u`（**R21 复活**：base 的 mt76 主线快照已含
